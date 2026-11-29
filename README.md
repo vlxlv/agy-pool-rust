@@ -72,7 +72,7 @@ cargo build --release --locked
 sudo ./target/release/agy-pool install --system
 ```
 
-`install` puts `agy-pool` on your `PATH`, moves the native `agy` binary to `~/.local/libexec/agy-pool/agy-native`, and replaces `~/.local/bin/agy` with a small shim that runs `agy-pool run`. It never overwrites the only copy of native `agy`.
+`install` puts `agy-pool` on your `PATH`, moves the native `agy` binary to `~/.local/libexec/agy-pool/agy-native`, replaces `~/.local/bin/agy` with a small shim that runs `agy-pool run`, and (on Linux with systemd) installs and enables the `agy-pool.service` unit for auto-start on boot. It never overwrites the only copy of native `agy`.
 
 ### Debian / Ubuntu package
 

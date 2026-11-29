@@ -816,7 +816,420 @@ pub fn install(mut opts: Options<'_>) -> Result<(), String> {
         );
     }
 
+    // 6. Install and enable systemd service for auto-start on boot
+    install_systemd_service(
+        opts.is_system,
+        !opts.config_dir.as_os_str().is_empty(),
+        !opts.data_dir.as_os_str().is_empty(),
+        &home,
+        &roots,
+        &dst_pool,
+        &config_dir,
+        &data_dir,
+        out,
+    );
+
     Ok(())
+}
+
+fn systemd_unit_path(is_system: bool, home: &Path, roots: &InstallerRoots) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    if is_system {
+        if !roots.system_root.as_os_str().is_empty() {
+            Some(
+                roots
+                    .system_root
+                    .join("etc/systemd/system")
+                    .join(crate::daemon::systemd::SYSTEMD_UNIT_NAME),
+            )
+        } else {
+            Some(PathBuf::from("/etc/systemd/system").join(crate::daemon::systemd::SYSTEMD_UNIT_NAME))
+        }
+    } else if !home.as_os_str().is_empty() {
+        Some(
+            home.join(".config/systemd/user")
+                .join(crate::daemon::systemd::SYSTEMD_UNIT_NAME),
+        )
+    } else {
+        None
+    }
+}
+
+fn systemd_quote_exec(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if s.chars().any(char::is_whitespace) {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        s.into_owned()
+    }
+}
+
+fn render_systemd_unit(
+    is_system: bool,
+    custom_config_dir: bool,
+    custom_data_dir: bool,
+    dst_pool: &Path,
+    config_dir: &Path,
+    data_dir: &Path,
+) -> String {
+    let exec_start = systemd_quote_exec(dst_pool);
+    let log_path = if !data_dir.as_os_str().is_empty() {
+        data_dir.join("agy-pool.log")
+    } else if is_system {
+        PathBuf::from("/var/lib/agy-pool/agy-pool.log")
+    } else {
+        PathBuf::from("%h/.local/share/agy-pool/agy-pool.log")
+    };
+
+    if is_system {
+        let cfg_file = if !config_dir.as_os_str().is_empty() {
+            config_dir.join("config.json")
+        } else {
+            PathBuf::from("/etc/agy-pool/config.json")
+        };
+        let state_dir = if !data_dir.as_os_str().is_empty() {
+            data_dir.to_path_buf()
+        } else {
+            PathBuf::from("/var/lib/agy-pool")
+        };
+        return format!(
+            "[Unit]\n\
+             Description=Antigravity Multi-Account Quota Pool & Reverse Proxy Gateway\n\
+             Documentation=https://github.com/vlxlv/agy-pool-go\n\
+             After=network.target\n\
+             # Give up instead of retrying forever, e.g. while a gateway started outside systemd holds the PID lock.\n\
+             StartLimitIntervalSec=60\n\
+             StartLimitBurst=5\n\
+             \n\
+             [Service]\n\
+             Type=simple\n\
+             User=agy-pool\n\
+             Group=agy-pool\n\
+             Environment=AGY_POOL_DAEMON_CHILD=1\n\
+             Environment=AGY_CONFIG_FILE={}\n\
+             Environment=AGY_DATA_DIR={}\n\
+             StateDirectory=agy-pool\n\
+             StateDirectoryMode=0700\n\
+             ConfigurationDirectory=agy-pool\n\
+             ExecStart={exec_start}\n\
+             # on-failure, not always: `agy-pool stop` exits cleanly and must stay stopped.\n\
+             # The gateway logs to stderr (inherits stdout); keep it in the data-dir log that `agy-pool logs` and rotation use.\n\
+             StandardOutput=append:{}\n\
+             Restart=on-failure\n\
+             RestartSec=3s\n\
+             LimitNOFILE=65536\n\
+             \n\
+             [Install]\n\
+             WantedBy=multi-user.target\n",
+            cfg_file.display(),
+            state_dir.display(),
+            log_path.display()
+        );
+    }
+
+    let mut env_lines = String::from("Environment=AGY_POOL_DAEMON_CHILD=1\n");
+    if custom_config_dir {
+        env_lines.push_str(&format!(
+            "Environment=AGY_CONFIG_FILE={}\n",
+            config_dir.join("config.json").display()
+        ));
+    }
+    if custom_data_dir {
+        env_lines.push_str(&format!("Environment=AGY_DATA_DIR={}\n", data_dir.display()));
+    }
+
+    format!(
+        "[Unit]\n\
+         Description=Antigravity Multi-Account Quota Pool & Reverse Proxy Gateway\n\
+         Documentation=https://github.com/vlxlv/agy-pool-go\n\
+         After=network.target\n\
+         # Give up instead of retrying forever, e.g. while a gateway started outside systemd holds the PID lock.\n\
+         StartLimitIntervalSec=60\n\
+         StartLimitBurst=5\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         {env_lines}\
+         ExecStart={exec_start}\n\
+         # on-failure, not always: `agy-pool stop` exits cleanly and must stay stopped.\n\
+         # The gateway logs to stderr (inherits stdout); keep it in the data-dir log that `agy-pool logs` and rotation use.\n\
+         StandardOutput=append:{}\n\
+         Restart=on-failure\n\
+         RestartSec=3s\n\
+         LimitNOFILE=65536\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n",
+        log_path.display()
+    )
+}
+
+fn run_systemctl(scope: &str, args: &[&str]) -> Result<(), String> {
+    if cfg!(test) || crate::config::is_test_mode() {
+        return Err("systemctl is disabled in test mode".to_string());
+    }
+    let out = std::process::Command::new("systemctl")
+        .arg(scope)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to execute systemctl: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(format!(
+            "systemctl {} {}: status {}: {}{}",
+            scope,
+            args.join(" "),
+            out.status,
+            stdout.trim(),
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+fn current_username() -> Option<String> {
+    if let Ok(u) = std::env::var("USER")
+        && !u.trim().is_empty()
+    {
+        return Some(u);
+    }
+    let out = std::process::Command::new("id").arg("-un").output().ok()?;
+    if out.status.success() {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn ensure_user_linger(out: &mut dyn Write) {
+    let Some(user) = current_username() else {
+        return;
+    };
+    if let Ok(check) = std::process::Command::new("loginctl")
+        .args(["show-user", &user, "-p", "Linger", "--value"])
+        .output()
+        && check.status.success()
+        && String::from_utf8_lossy(&check.stdout).trim() == "yes"
+    {
+        return;
+    }
+    match std::process::Command::new("loginctl")
+        .args(["enable-linger", &user])
+        .output()
+    {
+        Ok(res) if res.status.success() => {
+            let _ = writeln!(out, "Enabled user linger for {} (starts at boot before login)", user);
+        }
+        _ => {
+            let _ = writeln!(
+                out,
+                "Note: could not enable linger automatically; run 'sudo loginctl enable-linger {}' so agy-pool starts on boot before login.",
+                user
+            );
+        }
+    }
+}
+
+fn ensure_system_service_account(data_dir: &Path) {
+    let has_group = std::process::Command::new("getent")
+        .args(["group", "agy-pool"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_group {
+        let _ = std::process::Command::new("groupadd")
+            .args(["--system", "agy-pool"])
+            .output();
+    }
+    let has_user = std::process::Command::new("getent")
+        .args(["passwd", "agy-pool"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_user {
+        let home = if !data_dir.as_os_str().is_empty() {
+            data_dir.to_string_lossy().into_owned()
+        } else {
+            "/var/lib/agy-pool".to_string()
+        };
+        let _ = std::process::Command::new("useradd")
+            .args([
+                "--system",
+                "--gid",
+                "agy-pool",
+                "--home-dir",
+                &home,
+                "--no-create-home",
+                "--shell",
+                "/usr/sbin/nologin",
+                "agy-pool",
+            ])
+            .output();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_systemd_service(
+    is_system: bool,
+    custom_config_dir: bool,
+    custom_data_dir: bool,
+    home: &Path,
+    roots: &InstallerRoots,
+    dst_pool: &Path,
+    config_dir: &Path,
+    data_dir: &Path,
+    out: &mut dyn Write,
+) {
+    let Some(unit_path) = systemd_unit_path(is_system, home, roots) else {
+        return;
+    };
+    let Some(unit_dir) = unit_path.parent() else {
+        return;
+    };
+    if let Err(e) = crate::config::assert_safe_destructive_path(&unit_path) {
+        let _ = writeln!(out, "Note: skipping systemd unit install ({e})");
+        return;
+    }
+    if let Err(e) = fs::create_dir_all(unit_dir) {
+        let _ = writeln!(out, "Note: could not create {}: {e}", unit_dir.display());
+        return;
+    }
+
+    let unit_content = render_systemd_unit(
+        is_system,
+        custom_config_dir,
+        custom_data_dir,
+        dst_pool,
+        config_dir,
+        data_dir,
+    );
+    let tmp_unit = unit_dir.join(format!(
+        ".{}.tmp.{}",
+        crate::daemon::systemd::SYSTEMD_UNIT_NAME,
+        std::process::id()
+    ));
+    let write_res = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o644)
+        .open(&tmp_unit)
+        .and_then(|mut f| f.write_all(unit_content.as_bytes()))
+        .and_then(|_| fs::rename(&tmp_unit, &unit_path));
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_unit);
+        let _ = writeln!(out, "Note: failed to write systemd unit {}: {e}", unit_path.display());
+        return;
+    }
+    let _ = writeln!(out, "Installed systemd unit: {}", unit_path.display());
+
+    if cfg!(test) || crate::config::is_test_mode() {
+        return;
+    }
+
+    if !Path::new("/run/systemd/system").is_dir() {
+        let _ = writeln!(
+            out,
+            "Note: systemd is not active on this host; skipping service enablement."
+        );
+        return;
+    }
+
+    let scope = if is_system { "--system" } else { "--user" };
+    if is_system {
+        ensure_system_service_account(data_dir);
+    }
+
+    if let Err(e) = run_systemctl(scope, &["daemon-reload"]) {
+        let _ = writeln!(
+            out,
+            "Note: could not reload systemd ({e}); run `systemctl {scope} daemon-reload && systemctl {scope} enable --now {}` manually.",
+            crate::daemon::systemd::SYSTEMD_UNIT_NAME
+        );
+        return;
+    }
+    if let Err(e) = run_systemctl(scope, &["enable", crate::daemon::systemd::SYSTEMD_UNIT_NAME]) {
+        let _ = writeln!(
+            out,
+            "Note: could not enable {} ({e}); run `systemctl {scope} enable --now {}` manually.",
+            crate::daemon::systemd::SYSTEMD_UNIT_NAME,
+            crate::daemon::systemd::SYSTEMD_UNIT_NAME
+        );
+        return;
+    }
+    if !is_system {
+        ensure_user_linger(out);
+    }
+
+    let pid_file = data_dir.join("agy-pool.pid");
+    let running_pid = crate::daemon::pid::get_daemon_info(Some(&pid_file)).and_then(|info| {
+        (crate::daemon::pid::is_process_alive(info.pid) && crate::daemon::pid::is_agy_pool_process(info.pid))
+            .then_some(info.pid)
+    });
+
+    if let Some(pid) = running_pid {
+        let running_scope = crate::daemon::systemd::systemd_scope(pid);
+        if running_scope == scope {
+            if let Err(e) = run_systemctl(scope, &["restart", crate::daemon::systemd::SYSTEMD_UNIT_NAME]) {
+                let _ = writeln!(out, "Note: enabled service, but restart failed: {e}");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "Enabled and restarted systemd service: {}",
+                    crate::daemon::systemd::SYSTEMD_UNIT_NAME
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "Enabled systemd service: {} (Note: agy-pool is currently running outside systemd [PID {}]; run `agy-pool stop && systemctl {scope} start {}` to switch to systemd supervision.)",
+                crate::daemon::systemd::SYSTEMD_UNIT_NAME,
+                pid,
+                crate::daemon::systemd::SYSTEMD_UNIT_NAME
+            );
+        }
+    } else if let Err(e) = run_systemctl(scope, &["start", crate::daemon::systemd::SYSTEMD_UNIT_NAME]) {
+        let _ = writeln!(out, "Note: enabled service, but start failed: {e}");
+    } else {
+        let _ = writeln!(
+            out,
+            "Enabled and started systemd service: {}",
+            crate::daemon::systemd::SYSTEMD_UNIT_NAME
+        );
+    }
+}
+
+fn uninstall_systemd_service(is_system: bool, home: &Path, roots: &InstallerRoots, out: &mut dyn Write) {
+    let Some(unit_path) = systemd_unit_path(is_system, home, roots) else {
+        return;
+    };
+    if !unit_path.exists() {
+        return;
+    }
+    if let Err(e) = crate::config::assert_safe_destructive_path(&unit_path) {
+        let _ = writeln!(out, "Note: skipping systemd unit removal ({e})");
+        return;
+    }
+
+    let scope = if is_system { "--system" } else { "--user" };
+    let systemd_active = !cfg!(test) && !crate::config::is_test_mode() && Path::new("/run/systemd/system").is_dir();
+    if systemd_active {
+        let _ = run_systemctl(scope, &["stop", crate::daemon::systemd::SYSTEMD_UNIT_NAME]);
+        let _ = run_systemctl(scope, &["disable", crate::daemon::systemd::SYSTEMD_UNIT_NAME]);
+    }
+
+    if let Err(e) = fs::remove_file(&unit_path) {
+        let _ = writeln!(out, "Note: failed to remove systemd unit {}: {e}", unit_path.display());
+        return;
+    }
+    let _ = writeln!(out, "Removed systemd unit: {}", unit_path.display());
+
+    if systemd_active {
+        let _ = run_systemctl(scope, &["daemon-reload"]);
+    }
 }
 
 pub fn repair(opts: Options<'_>) -> Result<(), String> {
@@ -853,6 +1266,9 @@ pub fn uninstall(mut opts: Options<'_>) -> Result<(), String> {
     };
 
     assert_safe_install_target(&target_dir)?;
+
+    // 0. Stop, disable, and remove the managed systemd unit before removing binaries
+    uninstall_systemd_service(opts.is_system, &home, &roots, out);
 
     // 1. Remove owned shims and binaries using safe_remove_owned_entry
     for name in ["agy", "agy-raw", "agy-orig", "agy-pool"] {
@@ -2151,5 +2567,101 @@ fi
 
         let preserved_v3 = fs::read_to_string(&managed_native).unwrap();
         assert_eq!(preserved_v3, v3_content);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_install_and_uninstall_systemd_user_unit() {
+        let env = crate::cli::test_support::cli_test_env();
+        let temp_dir = env.dir.path();
+
+        let fake_home = temp_dir.join("home_systemd");
+        let target_dir = fake_home.join(".local/bin");
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let src_bin = temp_dir.join("agy-pool-src");
+        fs::write(&src_bin, "#!/bin/sh\necho pool\n").unwrap();
+        fs::set_permissions(&src_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mock_native = temp_dir.join("native_agy");
+        fs::write(&mock_native, "#!/bin/sh\necho native\n").unwrap();
+        fs::set_permissions(&mock_native, fs::Permissions::from_mode(0o755)).unwrap();
+
+        install(Options {
+            source_binary: src_bin,
+            target_dir: target_dir.clone(),
+            home_dir: fake_home.clone(),
+            native_agy_path: mock_native,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let unit_path = fake_home.join(".config/systemd/user/agy-pool.service");
+        assert!(unit_path.exists(), "expected systemd user unit at {:?}", unit_path);
+        let unit = fs::read_to_string(&unit_path).unwrap();
+        assert!(unit.contains(&format!("ExecStart={}", target_dir.join("agy-pool").display())));
+        assert!(unit.contains(&format!(
+            "StandardOutput=append:{}",
+            fake_home.join(".local/share/agy-pool/agy-pool.log").display()
+        )));
+        assert!(unit.contains("WantedBy=default.target"));
+        assert!(!unit.contains("AGY_CONFIG_FILE="));
+        assert!(!unit.contains("AGY_DATA_DIR="));
+
+        uninstall(Options {
+            target_dir,
+            home_dir: fake_home,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!unit_path.exists(), "expected systemd user unit removed on uninstall");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_install_and_uninstall_systemd_system_unit() {
+        let env = crate::cli::test_support::cli_test_env();
+        let temp_dir = env.dir.path();
+
+        let sys_root = temp_dir.join("sys_root");
+        let test_home = temp_dir.join("user_home");
+        fs::create_dir_all(sys_root.join("usr/local/bin")).unwrap();
+
+        set_test_installer_roots(Some(InstallerRoots {
+            user_home: test_home.clone(),
+            bin_dir: test_home.join(".local/bin"),
+            config_dir: test_home.join(".config/agy-pool"),
+            data_dir: test_home.join(".local/share/agy-pool"),
+            libexec_dir: test_home.join(".local/libexec/agy-pool"),
+            system_root: sys_root.clone(),
+        }));
+
+        let mock_native = temp_dir.join("native_agy");
+        fs::write(&mock_native, "#!/bin/sh\necho native\n").unwrap();
+        fs::set_permissions(&mock_native, fs::Permissions::from_mode(0o755)).unwrap();
+
+        install(Options {
+            is_system: true,
+            native_agy_path: mock_native,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let unit_path = sys_root.join("etc/systemd/system/agy-pool.service");
+        assert!(unit_path.exists(), "expected systemd system unit at {:?}", unit_path);
+        let unit = fs::read_to_string(&unit_path).unwrap();
+        assert!(unit.contains("User=agy-pool"));
+        assert!(unit.contains(&format!(
+            "ExecStart={}",
+            sys_root.join("usr/local/bin/agy-pool").display()
+        )));
+        assert!(unit.contains("WantedBy=multi-user.target"));
+
+        uninstall(Options {
+            is_system: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!unit_path.exists(), "expected systemd system unit removed on uninstall");
     }
 }
