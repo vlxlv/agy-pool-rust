@@ -21,9 +21,9 @@ Release binaries and `.deb` packages are on the [releases page](https://github.c
 - **Model Mapping & Aliases.** Configurable `model_mapping` dynamically rewrites model IDs across both URL paths and JSON request bodies.
 - **Dual-Track Logging & Structured Audit Events.** Separates operational gateway logs (`agy-pool.log`) from high-resolution, secure request audit events (`audit-events.jsonl`, `0600` permissions) tracking latency, TTFB, token metrics, upstream quota state, and failover reasons (including `ClientDisconnected`). Searchable via `agy-pool logs --audit` (with `-f` to follow).
 - **Zero-Downtime Daemon Restart.** `agy-pool restart` seamlessly migrates between different configurations or ports without "port mismatch" errors, dangling PIDs, or manual cleanup.
-- **Dashboards.** `quota` shows per-account quota bars and reset times, `top` is a live terminal dashboard, `stats` and `forecast` report routing effectiveness and quota runway.
-- **Token usage.** Prompt, cached, output and thinking tokens of successful generations are counted per account in hourly buckets. `agy-pool tokens [--range 1h|24h|7d|total]`, the web dashboard's Token Usage panel and `GET /api/v1/tokens` show them per account and for the whole pool; `status -v` and `stats` print a 24h summary line. Cached tokens are part of prompt tokens, so total = prompt + output + thinking. Usage of removed accounts is kept as "(removed accounts)".
-- **Static release binaries** for Linux (amd64, arm64; musl, so they also run on Termux and old glibc), plus `.deb` packages with systemd units.
+- **Dashboards.** Terminal views (`quota`, `model`, `top`, `stats`, `forecast`) plus a built-in two-page **Web Dashboard** (`/`, `/dashboard/traffic`) with dual-pool quota gauges (Gemini & Claude/GPT 3P), burn history, live SSE request stream, context-window pressure, and one-click self-update.
+- **Token usage & cost telemetry.** Prompt, cached, output and thinking tokens of successful generations are counted per account and per model in hourly buckets. `agy-pool tokens [--range 1h|24h|7d|30d|90d|total]`, the Web Dashboard's Token Usage analytics (with USD/CNY API list-price and cache-savings estimates), and `GET /api/v1/tokens` break down usage per account, per model, and for the whole pool; `status -v` and `stats` print a 24h summary line. Cached tokens are part of prompt tokens, so total = prompt + output + thinking. Usage of removed accounts is kept as "(removed accounts)".
+- **Static release binaries & systemd integration.** Static binaries for Linux (amd64, arm64; musl, so they also run on Termux and old glibc) and `.deb` packages; `agy-pool install` automatically sets up and enables `agy-pool.service` on Linux systemd hosts for boot auto-start while keeping Dashboard self-updates working in user mode.
 - **Encrypted backups.** `export` / `import` move the account pool between machines, optionally encrypted (PBKDF2-HMAC-SHA256).
 
 ## Performance Benchmark (Rust vs. Go)
@@ -87,7 +87,9 @@ sudo systemctl enable --now agy-pool
 
 Upgrade by installing a newer `.deb`; `agy-pool update` refuses to replace a package-owned binary.
 
-### systemd without the package
+### Manual systemd setup
+
+`agy-pool install` installs and enables `~/.config/systemd/user/agy-pool.service` automatically on Linux systemd hosts (and enables user linger when permitted so it starts at boot before login). To install or manage the unit manually without running `install`:
 
 ```bash
 cp contrib/systemd/user/agy-pool.service ~/.config/systemd/user/
@@ -112,20 +114,29 @@ After `install`, plain `agy` goes through the pool with no flags or environment 
 
 | Command | What it does |
 |---|---|
-| `login`, `import-current` | Add an account by browser login, or import the account native `agy` is signed in with |
+| `login`, `import-current` | Add an account by browser login, or import the account native `agy` (including Antigravity 2.0) is signed in with |
 | `list`, `quota`, `top` | Show the pool, quota bars, or a live dashboard (`-e` shows emails) |
+| `model [-e] [--json] [account]` | Query and list available backend models, quota remaining, reset times, and token limits per account (alias: `models`) |
 | `status`, `stats`, `forecast` | Gateway process summary, routing effectiveness, quota runway |
-| `tokens [--range 1h\|24h\|7d\|total]` | Token usage per account and for the pool |
+| `tokens [--range 1h\|24h\|7d\|30d\|90d\|total]` | Token usage per account and for the pool |
 | `start`, `stop`, `restart`, `logs` | Control the gateway daemon, hot-restart across port/config changes, and inspect logs (`--audit` to view structured audit events, `-f` to follow) |
 | `run [-- agy args]` | Start the gateway if needed and run native `agy` through it |
-| `strategy`, `switch` | Choose the routing strategy, or the account native `agy` uses directly |
+| `strategy`, `switch`, `config` | Choose the routing strategy, switch the account native `agy` uses directly, or view/update pool settings (`strategy`, `show_email`) |
 | `rename`, `enable`, `disable`, `remove`, `verify` | Manage single accounts |
 | `move`, `swap`, `sort`, `reorder` | Change account order |
 | `export`, `import` | Back up and restore the pool |
 | `doctor` | Check binaries, gateway, database and connectivity |
-| `install`, `uninstall`, `update` | Manage the installation |
+| `install`, `repair`, `uninstall`, `update` | Manage the installation, repair shims/systemd integration, or self-update to the latest release |
 
 `agy-pool --help` lists every command with examples.
+
+## Web Dashboard
+
+When the gateway is running, open its listen address in a browser (default `http://127.0.0.1:8899/`, or `/dashboard`):
+
+- **Pool (`/`, `/dashboard`):** Dual-pool 5-hour and weekly quota gauges (**Gemini** and **Claude & GPT (3P)**), Gemini quota burn history chart, routable account pool state bar, runway forecast, throughput/latency spark-bars, and an account management table (per-model stats, refresh quota, enable/disable, reorder, switch CLI base, and verification link).
+- **Traffic (`/dashboard/traffic`):** Live gateway vitals (in-flight requests, QPS, TTFT p50, total p50/p95, RSS), live SSE request stream (`Recent` and `By model` tabs, status/search filters, generation-only toggle, per-request inspection dialog with context window and USD/CNY list-price/cache-savings breakdown), and Token Usage analytics (`1h`, `24h`, `7d`, `30d`, `total`, 90-day activity heatmap filter, velocity trend spline, and distribution donut by account or model).
+- **Controls & Security:** Strategy selector, `Config & health` diagnostics dialog with hot-reload (`Reload config.json`), light/dark/auto theme, and one-click in-app self-update (or `.deb` upgrade instructions for package installs). By default the dashboard is read-only unless `dashboard.auth_token` / `AGY_POOL_DASHBOARD_TOKEN` is configured (or `dashboard.allow_unauthenticated_control` is enabled).
 
 ## Configuration
 
