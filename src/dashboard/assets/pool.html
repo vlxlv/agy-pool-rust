@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <title>Pool · agy-pool dashboard</title>
   <script>
@@ -635,7 +635,8 @@
         byAcc.get(p.account_id).items.push(p);
       }
       if (tMax <= tMin) tMin = tMax - 3600;
-      const W = 720, H = 128, padL = 32, padR = 12, padT = 10, padB = 20;
+      const W = Math.max(320, Math.round(wrap.clientWidth || 720));
+      const H = 136, padL = 32, padR = 12, padT = 10, padB = 20;
       const cW = W - padL - padR, cH = H - padT - padB;
       const toX = (ts) => padL + ((ts - tMin) / (tMax - tMin)) * cW;
       const toY = (pct) => padT + cH - (clampPct(pct) / 100) * cH;
@@ -663,7 +664,7 @@
           ? d.toLocaleDateString([], { month: 'short', day: 'numeric' })
           : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       };
-      wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
         ${[0, 50, 100].map((v) => {
           const y = toY(v).toFixed(1);
           return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--rule)" stroke-dasharray="${v === 0 ? '' : '2 3'}" />` +

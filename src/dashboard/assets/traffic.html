@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <title>Traffic · agy-pool dashboard</title>
   <script>
@@ -944,8 +944,8 @@
       const maxTokens = Math.max(1, ...data.map((d) => d.tokens));
       if (meta) meta.textContent = `Peak: ${fmtTokens(maxTokens)}/hr`;
 
-      const width = 500;
-      const height = 130;
+      const width = Math.max(300, Math.round(container.clientWidth || 500));
+      const height = 136;
       const padTop = 12;
       const padBottom = 22;
       const padLeft = 14;
@@ -1028,7 +1028,7 @@
       }).join('');
 
       container.innerHTML = `
-        <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
+        <svg viewBox="0 0 ${width} ${height}">
           <defs>
             <linearGradient id="trend-grad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="var(--brass)" stop-opacity="0.28" />
