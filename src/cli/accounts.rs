@@ -147,7 +147,9 @@ pub async fn list_cmd(io: &mut Io<'_>, args: &[String]) -> i32 {
             } else {
                 status_str = "Exhausted";
             }
-        } else if crate::scheduler::is_reserve_candidate(a, now_ts as f64) {
+        } else if crate::scheduler::is_reserve_candidate(a, now_ts as f64)
+            || crate::scheduler::over_weekly_pace(a, now_ts as f64)
+        {
             if is_active {
                 status_str = "CLI Base (Protected)";
             } else {
@@ -1036,16 +1038,19 @@ fn render_wide_quota_dashboard(
         } else if acc.status == crate::storage::STATUS_AUTH_ERROR {
             let _ = writeln!(io.stdout, "  {}Auth Failure (Re-authenticate){}", CLR_RED, CLR_RESET);
         } else {
-            if crate::scheduler::is_reserve_candidate(acc, now_ts as f64) {
-                let cap_state = crate::quota::compute_capacity_state(acc, now_ts as f64);
-                let mut reason = "Weekly quota low".to_string();
-                if cap_state.q5_known
+            let cap_state = crate::quota::compute_capacity_state(acc, now_ts as f64);
+            let is_res = crate::scheduler::is_reserve_capacity(&cap_state);
+            let is_over_pace = crate::scheduler::over_weekly_pace_capacity(&cap_state);
+            if is_res || is_over_pace {
+                let mut reason = "Weekly pace behind".to_string();
+                if is_res
+                    && cap_state.q5_known
                     && cap_state
                         .q5
                         .is_some_and(|q| q <= crate::scheduler::FIVE_HOUR_RESERVE_FLOOR)
                 {
                     reason = "5H quota <= 15%".to_string();
-                } else if cap_state.q7_known && cap_state.q7.is_some() {
+                } else if is_res && cap_state.q7_known && cap_state.q7.is_some() {
                     reason = format!(
                         "Weekly quota <= {:.1}%",
                         crate::scheduler::dynamic_weekly_reserve_floor(cap_state.r7) * 100.0

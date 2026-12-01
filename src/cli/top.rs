@@ -772,21 +772,24 @@ fn render_account_details_wide(sb: &mut String, acc: &Account, now_ts: i64, idx:
         return;
     }
 
-    if crate::scheduler::is_reserve_candidate(acc, now_ts as f64) {
-        let cap_state = compute_capacity_state(acc, now_ts as f64);
-        let reason = if cap_state.q5_known
+    let cap_state = compute_capacity_state(acc, now_ts as f64);
+    let is_res = crate::scheduler::is_reserve_capacity(&cap_state);
+    let is_over_pace = crate::scheduler::over_weekly_pace_capacity(&cap_state);
+    if is_res || is_over_pace {
+        let reason = if is_res
+            && cap_state.q5_known
             && cap_state
                 .q5
                 .is_some_and(|q| q <= crate::scheduler::FIVE_HOUR_RESERVE_FLOOR)
         {
             "5H quota <= 15%".to_string()
-        } else if cap_state.q7_known && cap_state.q7.is_some() {
+        } else if is_res && cap_state.q7_known && cap_state.q7.is_some() {
             format!(
                 "Weekly quota <= {:.1}%",
                 crate::scheduler::dynamic_weekly_reserve_floor(cap_state.r7) * 100.0
             )
         } else {
-            "Weekly quota low".to_string()
+            "Weekly pace behind".to_string()
         };
         sb.push_str(&format!(
             "  {CLR_YELLOW}[Reserve Protection: {reason}, held back from pool routing]{CLR_RESET}\n"

@@ -34,13 +34,13 @@ pub const FIVE_HOUR_RESERVE_FLOOR: f64 = 0.15;
 pub const WEEKLY_RESERVE_FLOOR: f64 = 0.10;
 
 /// DynamicWeeklyReserveFloor returns the time-decaying weekly reserve floor.
-/// As weekly reset approaches, the reserve floor decays proportionally with the remaining time in the week,
-/// ensuring perishable quota is not stranded before weekly reset.
+/// Uses a sqrt curve so mid-week accounts (with 2+ days remaining) keep meaningful emergency headroom
+/// while still decaying near weekly reset so perishable quota is not stranded.
 pub fn dynamic_weekly_reserve_floor(r7: f64) -> f64 {
     if r7 <= 0.0 || r7 >= 1.0 {
         return WEEKLY_RESERVE_FLOOR;
     }
-    let floor = WEEKLY_RESERVE_FLOOR * r7;
+    let floor = WEEKLY_RESERVE_FLOOR * r7.sqrt();
     if floor < crate::config::DEPLETED_THRESHOLD {
         return crate::config::DEPLETED_THRESHOLD;
     }
@@ -84,8 +84,19 @@ pub fn over_weekly_pace(acc: &Account, now: f64) -> bool {
 }
 
 /// OverWeeklyPaceCapacity reports whether a CapacityState indicates over-pace weekly spending.
+/// Accounts with >= 70% weekly quota left are never affected. In addition to the classic -30pp
+/// additive lag, triggers when remaining weekly quota falls below half of remaining weekly time
+/// so late-week accounts (r7 <= 0.30) do not lose pace protection.
 pub fn over_weekly_pace_capacity(c: &CapacityState) -> bool {
-    c.q7_known && c.pace7.is_some() && c.reset7_time.is_some() && c.pace7.unwrap() < -WEEKLY_PACE_SLACK - 1e-9
+    if !c.q7_known || c.reset7_time.is_none() {
+        return false;
+    }
+    if c.pace7.is_some_and(|p7| p7 < -WEEKLY_PACE_SLACK - 1e-9) {
+        return true;
+    }
+    c.r7 > 0.0
+        && c.q7
+            .is_some_and(|q7| q7 < (1.0 - WEEKLY_PACE_SLACK) && q7 < 0.50 * c.r7 - 1e-9)
 }
 
 /// IsRestricted reports whether an account is blocked from generation routing.
@@ -2035,6 +2046,99 @@ mod tests {
             assert_eq!(candidates[ordered[0]].id, "acc_on_pace");
         }
         assert!(!is_reserve_candidate(&acc_fast, now));
+    }
+
+    #[test]
+    fn late_week_low_quota_and_over_pace_protection() {
+        let _l = lock_in_flight();
+        let now = 1789560000.0;
+        let pool = Pool::default();
+        // 2.25 days left (r7 ≈ 0.321) with 3.6% weekly left: protected by both sqrt reserve floor (~5.7%) and ratio pace.
+        let reset_2d6h = now + 54.0 * 3600.0;
+        let acc_backup = Account {
+            id: "acc_backup".to_string(),
+            status: "active".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(0.82),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(now + 3600.0).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.036),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(reset_2d6h).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                updated_at: Some((now - 10.0) as i64),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(is_reserve_candidate(&acc_backup, now));
+        assert!(over_weekly_pace(&acc_backup, now));
+
+        // 1.5 days left (r7 ≈ 0.214) with 7% weekly left: additive lag is only -14.4pp, but < 0.5*r7 (10.7%) triggers pace protection.
+        let reset_36h = now + 36.0 * 3600.0;
+        let acc_late_burn = Account {
+            id: "acc_late_burn".to_string(),
+            status: "active".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(0.95),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(now + 3600.0).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.07),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(reset_36h).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                updated_at: Some((now - 10.0) as i64),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(over_weekly_pace(&acc_late_burn, now));
+
+        // Healthy on-pace account (25% left with 36h / 21.4% remaining) beats both.
+        let acc_healthy = Account {
+            id: "acc_healthy".to_string(),
+            status: "active".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(0.60),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(now + 3600.0).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.25),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(reset_36h).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                updated_at: Some((now - 10.0) as i64),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!over_weekly_pace(&acc_healthy, now));
+
+        for strategy in [crate::config::STRATEGY_SMART, crate::config::STRATEGY_MAX_QUOTA] {
+            let candidates = vec![acc_backup.clone(), acc_late_burn.clone(), acc_healthy.clone()];
+            let ordered = order_candidates(&candidates, strategy, &pool, now);
+            assert_eq!(candidates[ordered[0]].id, "acc_healthy");
+        }
     }
 
     #[test]
