@@ -455,10 +455,14 @@ async function fetchAccounts() {
 function poolSummary(poolKind = 'gemini') {
   const k5 = poolKind === '3p' ? 'third_party_5h' : 'five_hour';
   const kw = poolKind === '3p' ? 'third_party_weekly' : 'weekly';
-  const sum = { five: null, weekly: null, nextFiveMs: null, nextWeeklyMs: null, active: 0 };
+  const sum = { five: null, weekly: null, nextFiveMs: null, nextWeeklyMs: null, active: 0, fallback: 0, reserve: 0, cooling: 0 };
   let five = 0, fiveN = 0, wk = 0, wkN = 0;
   for (const acc of accountsData) {
-    if (acc.scheduler_state !== 'active') continue;
+    const st = acc.scheduler_state;
+    if (st === 'reserve') sum.reserve += 1;
+    if (st === 'cooling') sum.cooling += 1;
+    if (st === 'reserve' || st === 'cooling' || st === 'depleted') sum.fallback += 1;
+    if (st !== 'active') continue;
     sum.active += 1;
     const w5 = acc[k5];
     if (w5) {

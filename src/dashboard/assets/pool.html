@@ -340,8 +340,16 @@
       $('pool-total').textContent = ` / ${accountsData.length}`;
       const badge = $('pool-ready-badge');
       if (badge) {
-        badge.textContent = pool.active > 0 ? 'Ready' : 'Unavailable';
-        badge.className = `badge ${pool.active > 0 ? 'teal' : 'amber'}`;
+        if (pool.active > 0) {
+          badge.textContent = 'Ready';
+          badge.className = 'badge teal';
+        } else if (pool.fallback > 0) {
+          badge.textContent = 'Fallback';
+          badge.className = 'badge amber';
+        } else {
+          badge.textContent = 'Unavailable';
+          badge.className = 'badge rose';
+        }
       }
       const segBar = $('pool-segmented-bar');
       if (segBar) {
@@ -363,6 +371,14 @@
         if (pool.active > 0) {
           statusText.textContent = `${pool.active} of ${accountsData.length} accounts ready in rotation`;
           statusDot.className = 'dot live';
+        } else if (pool.fallback > 0) {
+          const parts = [];
+          if (pool.reserve > 0) parts.push(`${pool.reserve} reserve`);
+          if (pool.cooling > 0) parts.push(`${pool.cooling} cooling`);
+          const dep = pool.fallback - pool.reserve - pool.cooling;
+          if (dep > 0) parts.push(`${dep} depleted`);
+          statusText.textContent = `Routing via fallback (${parts.join(', ')})`;
+          statusDot.className = 'dot wait';
         } else {
           statusText.textContent = 'No accounts currently routable';
           statusDot.className = 'dot wait';
