@@ -601,15 +601,33 @@ async fn accounts_response(query: Option<&str>, expose_validation_url: bool) -> 
     let request_show_email = query
         .map(|q| url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "show_email" && (v == "true" || v == "1")))
         .unwrap_or(false);
-    let Ok(accounts) = tokio::task::spawn_blocking(move || {
+    let check_stale = !crate::config::is_test_mode();
+    let Ok((accounts, stale)) = tokio::task::spawn_blocking(move || {
         let pool = crate::storage::load_pool().unwrap_or_default();
         let now_ts = jiff::Timestamp::now().as_second() as f64;
-        dto::build_accounts_response(&pool, request_show_email, expose_validation_url, now_ts)
+        let stale: Vec<crate::storage::Account> = if check_stale {
+            pool.accounts
+                .iter()
+                .filter(|acc| {
+                    acc.status != crate::storage::STATUS_DISABLED
+                        && !crate::scheduler::is_restricted(acc)
+                        && crate::quota::refresh_needed(acc, now_ts)
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let dto = dto::build_accounts_response(&pool, request_show_email, expose_validation_url, now_ts);
+        (dto, stale)
     })
     .await
     else {
         return internal_error();
     };
+    for acc in &stale {
+        crate::quota::schedule_quota_refresh_simple(acc);
+    }
     json_response(serde_json::to_vec(&accounts).unwrap_or_default())
 }
 

@@ -660,8 +660,25 @@ function start() {
   connectSSE();
   if (started) return;
   started = true;
+  let lastResumeFetch = 0;
+  function refreshOnResume() {
+    if (!authOk || document.hidden) return;
+    const now = Date.now();
+    if (now - lastResumeFetch < 2000) return;
+    lastResumeFetch = now;
+    fetchStatus();
+    fetchAccounts();
+    callHook('poll');
+    if (connDot.classList.contains('down')) connectSSE();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshOnResume();
+  });
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) refreshOnResume();
+  });
   setInterval(() => {
-    if (!authOk) return;
+    if (!authOk || document.hidden) return;
     fetchStatus();
     fetchAccounts();
     callHook('poll');

@@ -404,7 +404,7 @@ pub async fn run_foreground(mut opts: ServerOptions) -> Result<(), DaemonError> 
         .take()
         .unwrap_or_else(|| Arc::new(crate::proxy::Handler::new()));
 
-    let refresh_interval = opts.quota_refresh_interval.unwrap_or(Duration::from_secs(180));
+    let refresh_interval = opts.quota_refresh_interval.unwrap_or(Duration::from_secs(300));
 
     // 1. Acquire exclusive non-blocking PID lock
     let pid_lock = super::pid::try_acquire_pid_lock(&pid_file)?;
@@ -544,7 +544,7 @@ pub async fn run_foreground(mut opts: ServerOptions) -> Result<(), DaemonError> 
                     if acc.status == crate::storage::STATUS_DISABLED {
                         continue;
                     }
-                    if crate::quota::refresh_needed(acc, now) {
+                    if !crate::scheduler::is_restricted(acc) && crate::quota::refresh_needed(acc, now) {
                         let custom_refresher = QUOTA_REFRESHER.read().unwrap().clone();
                         if let Some(r) = custom_refresher {
                             r(acc);
