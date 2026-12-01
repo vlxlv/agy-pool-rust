@@ -390,11 +390,14 @@ pub fn order_candidates(accounts: &[Account], strategy: &str, _pool: &Pool, now:
     }
 
     let mut healthy = Vec::new();
+    let mut over_pace = Vec::new();
     let mut reserve = Vec::new();
     for &idx in &eligible {
         let k = &keys[&idx];
-        if is_reserve_capacity(&k.cap) || over_weekly_pace(&accounts[idx], now) {
+        if is_reserve_capacity(&k.cap) {
             reserve.push(idx);
+        } else if over_weekly_pace_capacity(&k.cap) {
+            over_pace.push(idx);
         } else {
             healthy.push(idx);
         }
@@ -523,11 +526,14 @@ pub fn order_candidates(accounts: &[Account], strategy: &str, _pool: &Pool, now:
     };
 
     do_sort(&mut healthy, less);
+    do_sort(&mut over_pace, less);
     do_sort(&mut reserve, less);
     do_sort(&mut depleted, &less_depleted);
 
-    let mut result = Vec::with_capacity(healthy.len() + reserve.len() + depleted.len() + cooldown.len());
+    let mut result =
+        Vec::with_capacity(healthy.len() + over_pace.len() + reserve.len() + depleted.len() + cooldown.len());
     result.extend(healthy);
+    result.extend(over_pace);
     result.extend(reserve);
     result.extend(depleted);
     result.extend(cooldown);
@@ -2138,6 +2144,39 @@ mod tests {
             let candidates = vec![acc_backup.clone(), acc_late_burn.clone(), acc_healthy.clone()];
             let ordered = order_candidates(&candidates, strategy, &pool, now);
             assert_eq!(candidates[ordered[0]].id, "acc_healthy");
+        }
+
+        // When all accounts are either reserve or merely over weekly pace, over-pace non-reserve accounts
+        // must still rank ahead of true reserve accounts even if pace7 looks less negative on reserve.
+        let acc_over_pace = Account {
+            id: "acc_over_pace".to_string(),
+            status: "active".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(1.0),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(now + 4.7 * 3600.0).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.107),
+                    reset_time: Some(serde_json::Value::Number(
+                        serde_json::Number::from_f64(now + 71.0 * 3600.0).unwrap(),
+                    )),
+                    ..Default::default()
+                }),
+                updated_at: Some((now - 10.0) as i64),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!is_reserve_candidate(&acc_over_pace, now));
+        assert!(over_weekly_pace(&acc_over_pace, now));
+        for strategy in [crate::config::STRATEGY_SMART, crate::config::STRATEGY_MAX_QUOTA] {
+            let candidates = vec![acc_backup.clone(), acc_over_pace.clone()];
+            let ordered = order_candidates(&candidates, strategy, &pool, now);
+            assert_eq!(candidates[ordered[0]].id, "acc_over_pace");
         }
     }
 

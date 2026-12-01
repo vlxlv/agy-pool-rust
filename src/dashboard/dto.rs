@@ -251,7 +251,7 @@ pub fn build_accounts_response(
             "restricted".to_string()
         } else if cap.is_depleted {
             "depleted".to_string()
-        } else if crate::scheduler::is_reserve_capacity(&cap) || crate::scheduler::over_weekly_pace_capacity(&cap) {
+        } else if crate::scheduler::is_reserve_capacity(&cap) {
             "reserve".to_string()
         } else {
             "active".to_string()
@@ -684,6 +684,30 @@ mod tests {
         assert!(states.contains(&"reserve"));
         assert!(states.contains(&"cooling"));
         assert!(states.contains(&"disabled"));
+
+        // An over-weekly-pace account above the weekly reserve floor stays "active", not "reserve".
+        let mut pace_pool = Pool::default();
+        pace_pool.accounts.push(Account {
+            id: "acc_pace".to_string(),
+            name: "Pace".to_string(),
+            status: "active".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(0.90),
+                    reset_time: Some(serde_json::json!(now + 3600.0)),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.11),
+                    reset_time: Some(serde_json::json!(now + 72.0 * 3600.0)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let pace_res = build_accounts_response(&pace_pool, false, false, now);
+        assert_eq!(pace_res.accounts[0].scheduler_state, "active");
     }
 
     #[test]

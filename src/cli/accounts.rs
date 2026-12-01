@@ -147,9 +147,7 @@ pub async fn list_cmd(io: &mut Io<'_>, args: &[String]) -> i32 {
             } else {
                 status_str = "Exhausted";
             }
-        } else if crate::scheduler::is_reserve_candidate(a, now_ts as f64)
-            || crate::scheduler::over_weekly_pace(a, now_ts as f64)
-        {
+        } else if crate::scheduler::is_reserve_candidate(a, now_ts as f64) {
             if is_active {
                 status_str = "CLI Base (Protected)";
             } else {
@@ -1041,34 +1039,33 @@ fn render_wide_quota_dashboard(
             let cap_state = crate::quota::compute_capacity_state(acc, now_ts as f64);
             let is_res = crate::scheduler::is_reserve_capacity(&cap_state);
             let is_over_pace = crate::scheduler::over_weekly_pace_capacity(&cap_state);
-            if is_res || is_over_pace {
-                let mut reason = "Weekly pace behind".to_string();
-                if is_res
-                    && cap_state.q5_known
+            if is_res {
+                let mut reason = "Weekly quota low".to_string();
+                if cap_state.q5_known
                     && cap_state
                         .q5
                         .is_some_and(|q| q <= crate::scheduler::FIVE_HOUR_RESERVE_FLOOR)
                 {
                     reason = "5H quota <= 15%".to_string();
-                } else if is_res && cap_state.q7_known && cap_state.q7.is_some() {
+                } else if cap_state.q7_known && cap_state.q7.is_some() {
                     reason = format!(
                         "Weekly quota <= {:.1}%",
                         crate::scheduler::dynamic_weekly_reserve_floor(cap_state.r7) * 100.0
                     );
                 }
-                if width >= 74 {
-                    let _ = writeln!(
-                        io.stdout,
-                        "  {}[Reserve Protection: {}, held back from pool routing]{}",
-                        CLR_YELLOW, reason, CLR_RESET
-                    );
+                let msg = if width >= 74 {
+                    format!("[Reserve Protection: {reason}, held back from pool routing]")
                 } else {
-                    let _ = writeln!(
-                        io.stdout,
-                        "  {}[Reserve Protection: {}]{}",
-                        CLR_YELLOW, reason, CLR_RESET
-                    );
-                }
+                    format!("[Reserve Protection: {reason}]")
+                };
+                let _ = writeln!(io.stdout, "  {CLR_YELLOW}{msg}{CLR_RESET}");
+            } else if is_over_pace {
+                let msg = if width >= 74 {
+                    "[Pace Control: Weekly pace behind, ranked below on-pace]"
+                } else {
+                    "[Pace Control: Weekly pace behind]"
+                };
+                let _ = writeln!(io.stdout, "  {CLR_YELLOW}{msg}{CLR_RESET}");
             }
 
             let q = acc.last_quota.as_ref();

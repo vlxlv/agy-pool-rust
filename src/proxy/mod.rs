@@ -318,7 +318,7 @@ pub fn build_selection_audit_context(pool: &Pool, strategy: &str, now: f64) -> S
             continue;
         }
         let disp = display_account_name(Some(cand), Some(false));
-        if crate::scheduler::is_reserve_capacity(&cand_cap) || crate::scheduler::over_weekly_pace_capacity(&cand_cap) {
+        if crate::scheduler::is_reserve_capacity(&cand_cap) {
             ctx.reserve_candidates.push(disp);
         } else if cand_cap.known_window_count > 0 || cand_cap.legacy_fraction_known {
             ctx.healthy_candidates.push(disp);
