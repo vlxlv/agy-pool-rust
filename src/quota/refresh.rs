@@ -425,6 +425,56 @@ async fn probe_and_apply_validation_challenge(token: &str, ua: &str, account: &m
     }
 }
 
+fn window_replenished(old: Option<&QuotaWindow>, new: Option<&QuotaWindow>, allow_jump: bool) -> bool {
+    let Some(nw) = new else {
+        return false;
+    };
+    let Some(nf) = nw.fraction else {
+        return false;
+    };
+    let Some(ow) = old else {
+        return false;
+    };
+    let old_reset = super::parse_iso_or_timestamp(ow.reset_time.as_ref());
+    let new_reset = super::parse_iso_or_timestamp(nw.reset_time.as_ref());
+    if let (Some(o_ts), Some(n_ts)) = (old_reset, new_reset)
+        && n_ts > o_ts + 60.0
+        && nf >= 0.50
+    {
+        return true;
+    }
+    allow_jump && ow.fraction.is_some_and(|of| nf - of >= 0.25)
+}
+
+fn should_clear_stale_cooldown(stored: &Account, new_quota: &QuotaState, now: f64) -> bool {
+    if crate::scheduler::is_restricted(stored) {
+        return false;
+    }
+    let Some(rlu) = stored.rate_limited_until.filter(|&r| r > now) else {
+        return false;
+    };
+    let mut preview = stored.clone();
+    preview.last_quota = Some(new_quota.clone());
+    let cap = super::compute_capacity_state(&preview, now);
+    if cap.is_depleted
+        || (cap.q5_known && cap.q5.is_some_and(|q| q <= crate::config::DEPLETED_THRESHOLD))
+        || (cap.q7_known && cap.q7.is_some_and(|q| q <= crate::config::DEPLETED_THRESHOLD))
+    {
+        return false;
+    }
+    let allow_jump = !crate::scheduler::is_reserve_capacity(&cap);
+    if let Some(old) = stored.last_quota.as_ref()
+        && (window_replenished(old.gemini_5h.as_ref(), new_quota.gemini_5h.as_ref(), allow_jump)
+            || window_replenished(old.gemini_weekly.as_ref(), new_quota.gemini_weekly.as_ref(), allow_jump))
+    {
+        return true;
+    }
+    rlu > now + 3600.0
+        && (cap.q5_known || cap.q7_known)
+        && cap.q5.is_none_or(|q| q >= 0.95)
+        && cap.q7.is_none_or(|q| q >= 0.95)
+}
+
 fn finalize_and_persist_quota(account: &mut Account, mut quota_data: QuotaState) -> Result<QuotaState, QuotaError> {
     if let Some(gw) = &quota_data.gemini_weekly
         && gw.reset_time.is_none()
@@ -433,20 +483,30 @@ fn finalize_and_persist_quota(account: &mut Account, mut quota_data: QuotaState)
         quota_data.gemini_weekly = None;
     }
     recompute_compat_quota(&mut quota_data);
-    let now_sec = crate::clock::now_unix() as i64;
+    let now_f = crate::clock::now_unix();
+    let now_sec = now_f as i64;
     quota_data.updated_at = Some(now_sec);
 
     let id = account.id.clone();
     let q_clone = quota_data.clone();
+    let cleared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cleared_tx = cleared.clone();
 
     execute_pool_transaction(move |pool| {
         if let Some(stored) = pool.accounts.iter_mut().find(|a| a.id == id) {
+            if should_clear_stale_cooldown(stored, &q_clone, now_f) {
+                stored.rate_limited_until = None;
+                cleared_tx.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             stored.last_quota = Some(q_clone);
         }
         Ok(())
     })
     .map_err(|e| QuotaError::Persistence(format!("failed to persist quota update: {}", e)))?;
 
+    if cleared.load(std::sync::atomic::Ordering::SeqCst) {
+        account.rate_limited_until = None;
+    }
     account.last_quota = Some(quota_data.clone());
     Ok(quota_data)
 }
@@ -1428,6 +1488,95 @@ mod tests {
                 Some(0.7)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_query_quota_clears_stale_cooldown_on_replenished_reset_only() {
+        let _env = setup_quota_test_dir();
+        let now = crate::clock::now_unix();
+        let reset_5h = now + 5.0 * 3600.0;
+        let reset_wk = now + 7.0 * 86400.0;
+
+        let srv = TestServer::start(move |_req| {
+            let body = serde_json::json!({
+                "groups": [{
+                    "buckets": [
+                        {"bucketId": "gemini-5h", "remainingFraction": 1.0, "window": "5h", "resetTime": reset_5h},
+                        {"bucketId": "gemini-weekly", "remainingFraction": 1.0, "window": "weekly", "resetTime": reset_wk}
+                    ]
+                }]
+            })
+            .to_string()
+            .into_bytes();
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                body,
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        // 1. Account with stale 55h 429 cooldown whose weekly quota reset to 100% -> cooldown cleared.
+        let mut stale_acc = Account {
+            id: "acc_stale_cool".to_string(),
+            status: "active".to_string(),
+            rate_limited_until: Some(now + 199144.0),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(0.05),
+                    reset_time: Some(serde_json::json!(now - 10.0)),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.02),
+                    reset_time: Some(serde_json::json!(now + 2.0 * 86400.0)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        // 2. Account with short 300s burst cooldown that already had 98% quota -> cooldown preserved.
+        let short_cd = now + 300.0;
+        let mut short_acc = Account {
+            id: "acc_short_cool".to_string(),
+            status: "active".to_string(),
+            rate_limited_until: Some(short_cd),
+            last_quota: Some(QuotaState {
+                gemini_5h: Some(QuotaWindow {
+                    fraction: Some(0.98),
+                    reset_time: Some(serde_json::json!(reset_5h)),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(QuotaWindow {
+                    fraction: Some(0.98),
+                    reset_time: Some(serde_json::json!(reset_wk)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(stale_acc.clone());
+        pool.accounts.push(short_acc.clone());
+        crate::storage::save_pool(&pool).unwrap();
+
+        let _ = query_quota(&mut stale_acc).await.expect("stale query_quota failed");
+        let _ = query_quota(&mut short_acc).await.expect("short query_quota failed");
+
+        let stored_pool = crate::storage::load_pool().unwrap();
+        let stored_stale = stored_pool.accounts.iter().find(|a| a.id == "acc_stale_cool").unwrap();
+        let stored_short = stored_pool.accounts.iter().find(|a| a.id == "acc_short_cool").unwrap();
+        assert_eq!(stored_stale.rate_limited_until, None);
+        assert_eq!(stale_acc.rate_limited_until, None);
+        assert_eq!(stored_short.rate_limited_until, Some(short_cd));
+        assert_eq!(short_acc.rate_limited_until, Some(short_cd));
     }
 
     #[tokio::test]
