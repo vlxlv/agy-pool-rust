@@ -1371,53 +1371,47 @@ pub async fn verify_account(target: &str) -> Result<(crate::storage::Account, St
         None
     };
 
-    if let Some((prober, _)) = get_quota_prober() {
-        let orig_url = target_acc.validation_url.clone();
-        let orig_rlu = target_acc.rate_limited_until;
+    let custom_prober = get_quota_prober();
+    let orig_url = target_acc.validation_url.clone();
+    let orig_rlu = target_acc.rate_limited_until;
 
+    let probe_res: Result<Option<crate::storage::QuotaState>, AccountsError> = if let Some((prober, _)) = &custom_prober
+    {
         if was_validation_required {
             target_acc.status.clear();
         }
+        prober(&mut target_acc)
+    } else {
+        // Keep restriction state intact so query_quota force-refreshes and probes loadCodeAssist.
+        crate::quota::query_quota(&mut target_acc)
+            .await
+            .map(Some)
+            .map_err(|e| AccountsError::Message(e.to_string()))
+    };
 
-        let probe_res = prober(&mut target_acc);
-        match probe_res {
-            Err(_) | Ok(None) => {
-                if was_validation_required {
-                    target_acc.status = crate::storage::STATUS_VALIDATION_REQUIRED.to_string();
-                    target_acc.validation_url = orig_url;
-                    target_acc.rate_limited_until = orig_rlu;
-                }
+    match probe_res {
+        Err(_) | Ok(None) => {
+            if was_validation_required {
+                target_acc.status = crate::storage::STATUS_VALIDATION_REQUIRED.to_string();
+                target_acc.validation_url = orig_url;
+                target_acc.rate_limited_until = orig_rlu;
             }
-            Ok(Some(q)) => {
-                target_acc.last_quota = Some(q.clone());
-                if was_validation_required && target_acc.status.is_empty() {
-                    target_acc.status.clear();
-                    target_acc.validation_url = None;
-                    target_acc.rate_limited_until = None;
+        }
+        Ok(Some(q)) => {
+            target_acc.last_quota = Some(q.clone());
+            if was_validation_required && target_acc.status.is_empty() {
+                target_acc.status.clear();
+                target_acc.validation_url = None;
+                target_acc.rate_limited_until = None;
 
-                    if let Some(hook) = {
-                        let r = BEFORE_CLEAR_HOOK.read().unwrap_or_else(|e| e.into_inner());
-                        r.clone()
-                    } {
-                        hook(&target_acc.id);
-                    }
+                if let Some(hook) = {
+                    let r = BEFORE_CLEAR_HOOK.read().unwrap_or_else(|e| e.into_inner());
+                    r.clone()
+                } {
+                    hook(&target_acc.id);
+                }
 
-                    if is_account_fields_persister_replaced() {
-                        let persister = {
-                            let r = ACCOUNT_FIELDS_PERSISTER.read().unwrap_or_else(|e| e.into_inner());
-                            r.clone()
-                        };
-                        if let Some(p_fn) = persister {
-                            p_fn(&target_acc, true, true, true).map_err(|e| {
-                                AccountsError::Message(format!("failed to persist account verification status: {}", e))
-                            })?;
-                        }
-                    }
-
-                    let _ = clear_validation_restriction_cas(&target_acc, snap.as_ref().unwrap(), &q).map_err(|e| {
-                        AccountsError::Message(format!("failed to persist account verification status: {}", e))
-                    })?;
-                } else {
+                if is_account_fields_persister_replaced() {
                     let persister = {
                         let r = ACCOUNT_FIELDS_PERSISTER.read().unwrap_or_else(|e| e.into_inner());
                         r.clone()
@@ -1426,11 +1420,25 @@ pub async fn verify_account(target: &str) -> Result<(crate::storage::Account, St
                         p_fn(&target_acc, true, true, true).map_err(|e| {
                             AccountsError::Message(format!("failed to persist account verification status: {}", e))
                         })?;
-                    } else {
-                        crate::auth::persist_account_fields(&target_acc, true, true, true).map_err(|e| {
-                            AccountsError::Message(format!("failed to persist account verification status: {}", e))
-                        })?;
                     }
+                }
+
+                let _ = clear_validation_restriction_cas(&target_acc, snap.as_ref().unwrap(), &q).map_err(|e| {
+                    AccountsError::Message(format!("failed to persist account verification status: {}", e))
+                })?;
+            } else if custom_prober.is_some() || is_account_fields_persister_replaced() {
+                let persister = {
+                    let r = ACCOUNT_FIELDS_PERSISTER.read().unwrap_or_else(|e| e.into_inner());
+                    r.clone()
+                };
+                if let Some(p_fn) = persister {
+                    p_fn(&target_acc, true, true, true).map_err(|e| {
+                        AccountsError::Message(format!("failed to persist account verification status: {}", e))
+                    })?;
+                } else {
+                    crate::auth::persist_account_fields(&target_acc, true, true, true).map_err(|e| {
+                        AccountsError::Message(format!("failed to persist account verification status: {}", e))
+                    })?;
                 }
             }
         }
@@ -2865,5 +2873,103 @@ mod tests {
         assert_eq!(acc.id, "acc_1");
         assert_eq!(acc.refresh_token, "new-rf");
         assert_eq!(crate::storage::load_pool().unwrap().accounts.len(), 1);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn test_verify_account_without_custom_prober_clears_via_query_quota() {
+        let _env = setup_isolated_test_dir();
+        crate::quota::reset_refresh_state();
+
+        let srv = crate::testutil::TestServer::start(|req| {
+            let body = if req.path.contains("loadCodeAssist") {
+                br#"{}"#.to_vec()
+            } else {
+                br#"{"groups":[{"buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.95},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.85}]}]}"#.to_vec()
+            };
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                body,
+            )
+        });
+        let url = srv.url();
+        let _bg = crate::quota::set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = crate::quota::set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let acc = crate::storage::Account {
+            id: "acc_1".to_string(),
+            email: "user@example.com".to_string(),
+            status: crate::storage::STATUS_VALIDATION_REQUIRED.to_string(),
+            validation_url: Some("https://accounts.google.com/verify?old=1".to_string()),
+            rate_limited_until: Some(crate::clock::now_unix() + 86400.0),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts = vec![acc];
+        crate::storage::save_pool(&pool).unwrap();
+
+        let (verified, v_url) = verify_account("acc_1").await.unwrap();
+        assert!(
+            verified.status.is_empty(),
+            "expected cleared status, got {:?}",
+            verified.status
+        );
+        assert!(v_url.is_empty(), "expected empty url, got {:?}", v_url);
+
+        let stored = crate::storage::load_pool().unwrap().accounts[0].clone();
+        assert!(stored.status.is_empty());
+        assert_eq!(stored.validation_url, None);
+        assert_eq!(stored.rate_limited_until, None);
+        assert_eq!(
+            stored.last_quota.as_ref().and_then(|q| q.remaining_fraction),
+            Some(0.85)
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn test_verify_account_without_custom_prober_preserves_when_still_required() {
+        let _env = setup_isolated_test_dir();
+        crate::quota::reset_refresh_state();
+
+        let srv = crate::testutil::TestServer::start(|req| {
+            let body = if req.path.contains("loadCodeAssist") {
+                br#"{"ineligibleTiers":[{"reasonCode":"VALIDATION_REQUIRED","validationUrl":"https://accounts.google.com/verify?new=2"}]}"#.to_vec()
+            } else {
+                br#"{"groups":[{"buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":1.0}]}]}"#.to_vec()
+            };
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                body,
+            )
+        });
+        let url = srv.url();
+        let _bg = crate::quota::set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = crate::quota::set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let acc = crate::storage::Account {
+            id: "acc_1".to_string(),
+            email: "user@example.com".to_string(),
+            status: crate::storage::STATUS_VALIDATION_REQUIRED.to_string(),
+            validation_url: Some("https://accounts.google.com/verify?old=1".to_string()),
+            rate_limited_until: Some(crate::clock::now_unix() + 86400.0),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts = vec![acc];
+        crate::storage::save_pool(&pool).unwrap();
+
+        let (verified, v_url) = verify_account("acc_1").await.unwrap();
+        assert_eq!(verified.status, crate::storage::STATUS_VALIDATION_REQUIRED);
+        assert!(v_url.contains("https://accounts.google.com/verify?new=2"));
+
+        let stored = crate::storage::load_pool().unwrap().accounts[0].clone();
+        assert_eq!(stored.status, crate::storage::STATUS_VALIDATION_REQUIRED);
+        assert_eq!(
+            stored.validation_url.as_deref(),
+            Some("https://accounts.google.com/verify?new=2")
+        );
     }
 }

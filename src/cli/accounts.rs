@@ -722,9 +722,15 @@ pub async fn refresh_all_quotas(timeout: std::time::Duration) {
         if acc.status == crate::storage::STATUS_DISABLED || !crate::quota::refresh_needed(&acc, now) {
             continue;
         }
-        let mut acc_clone = acc.clone();
+        let before = acc.clone();
+        let mut acc_clone = acc;
         handles.push(tokio::spawn(async move {
-            let _ = tokio::time::timeout(timeout, crate::quota::query_quota(&mut acc_clone)).await;
+            if let Ok(Ok(quota)) = tokio::time::timeout(timeout, crate::quota::query_quota(&mut acc_clone)).await
+                && before.status == crate::storage::STATUS_VALIDATION_REQUIRED
+                && acc_clone.status.is_empty()
+            {
+                let _ = crate::accounts::persist_cleared_restriction(&before, &acc_clone, &quota);
+            }
         }));
     }
     for h in handles {
@@ -4021,5 +4027,50 @@ mod tests {
         let (code, _, stderr) = crate::cli::test_support::run_cli(&["model", "nonexistent"], "").await;
         assert_eq!(code, 1);
         assert!(strip_ansi(&stderr).contains("No account matching"));
+    }
+
+    #[tokio::test]
+    async fn test_refresh_all_quotas_persists_cleared_validation_restriction() {
+        let _env = crate::cli::test_support::cli_test_env();
+        crate::quota::reset_refresh_state();
+
+        let srv = crate::testutil::TestServer::start(|req| {
+            let body = if req.path.contains("loadCodeAssist") {
+                br#"{}"#.to_vec()
+            } else {
+                br#"{"groups":[{"buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":1.0}]}]}"#.to_vec()
+            };
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                body,
+            )
+        });
+        let url = srv.url();
+        let _bg = crate::quota::set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = crate::quota::set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let pool = crate::storage::Pool {
+            accounts: vec![crate::storage::Account {
+                id: "acc_1".to_string(),
+                status: crate::storage::STATUS_VALIDATION_REQUIRED.to_string(),
+                validation_url: Some("https://accounts.google.com/verify?old=1".to_string()),
+                rate_limited_until: Some(crate::clock::now_unix() + 86400.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::storage::save_pool(&pool).unwrap();
+
+        refresh_all_quotas(std::time::Duration::from_secs(5)).await;
+
+        let stored = crate::storage::load_pool().unwrap().accounts[0].clone();
+        assert!(
+            stored.status.is_empty(),
+            "expected cleared status, got {:?}",
+            stored.status
+        );
+        assert_eq!(stored.validation_url, None);
+        assert_eq!(stored.rate_limited_until, None);
     }
 }
