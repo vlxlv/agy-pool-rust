@@ -333,6 +333,13 @@ fn recompute_compat_quota(q: &mut QuotaState) {
     }
 }
 
+fn is_subscription_required_error(status: u16, body: &[u8]) -> bool {
+    status == 403
+        && String::from_utf8_lossy(body)
+            .to_ascii_lowercase()
+            .contains("subscription_required")
+}
+
 fn apply_validation_required(account: &mut Account, v_url: &str) {
     account.status = crate::storage::STATUS_VALIDATION_REQUIRED.to_string();
     if !v_url.is_empty() {
@@ -939,6 +946,16 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
                     account.rate_limited_until = Some(cooldown);
                     account.last_quota = Some(quota_data.clone());
                     return Ok(quota_data);
+                }
+                if is_subscription_required_error(status, &body) {
+                    let msg = format!(
+                        "account {}: retrieveUserQuotaSummary returned HTTP 403 SUBSCRIPTION_REQUIRED (free-tier or expired subscription); cleared stale quota cache",
+                        account.id
+                    );
+                    observability::log_message_level(observability::LogLevel::Warn, "QUOTA", &msg);
+                    call_warn_hook(&msg);
+                    probe_and_apply_validation_challenge(&at, &ua, account).await;
+                    return finalize_and_persist_quota(account, QuotaState::default());
                 }
                 quota_err = Some(format!(
                     "retrieveUserQuotaSummary returned HTTP {}: {}",
@@ -2320,5 +2337,77 @@ mod tests {
         ));
         assert_eq!(acc.status, crate::storage::STATUS_AUTH_ERROR);
         assert!(acc.rate_limited_until.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_query_quota_subscription_required_clears_stale_quota() {
+        let _env = setup_quota_test_dir();
+
+        let srv = TestServer::start(|req| {
+            if req.path.ends_with("retrieveUserQuotaSummary") {
+                return (
+                    403,
+                    vec![("content-type".to_string(), "application/json".to_string())],
+                    br#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"SUBSCRIPTION_REQUIRED"}]}}"#.to_vec(),
+                );
+            }
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                br#"{"models":{"gemini-3.8-flash-tiered":{"quotaInfo":{"remainingFraction":1,"resetTime":"2030-01-01T00:00:00Z"}}}}"#.to_vec(),
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let warnings_clone = warnings.clone();
+        let _wg = set_warn_hook_for_test(Some(Box::new(move |msg| {
+            warnings_clone.lock().unwrap().push(msg.to_string());
+        })));
+
+        let stale_win = Some(QuotaWindow {
+            fraction: Some(1.0),
+            reset_time: Some(serde_json::Value::String("2030-01-01T00:00:00Z".to_string())),
+            ..Default::default()
+        });
+        let mut acc = Account {
+            id: "acc_free".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: stale_win.clone(),
+                gemini_weekly: stale_win.clone(),
+                third_party_5h: stale_win.clone(),
+                third_party_weekly: stale_win,
+                remaining_fraction: Some(1.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(acc.clone());
+        crate::storage::save_pool(&pool).unwrap();
+
+        let res = query_quota(&mut acc).await.expect("query_quota should succeed");
+        assert!(res.gemini_5h.is_none());
+        assert!(res.gemini_weekly.is_none());
+        assert!(res.third_party_5h.is_none());
+        assert!(res.third_party_weekly.is_none());
+        assert!(res.remaining_fraction.is_none());
+        assert!(res.updated_at.is_some());
+        assert!(acc.status.is_empty());
+
+        let stored = crate::storage::load_pool().unwrap().accounts[0].clone();
+        let lq = stored.last_quota.expect("expected persisted empty QuotaState");
+        assert!(lq.gemini_5h.is_none());
+        assert!(lq.gemini_weekly.is_none());
+        assert!(lq.third_party_5h.is_none());
+        assert!(lq.third_party_weekly.is_none());
+        assert!(lq.remaining_fraction.is_none());
+
+        let w_list = warnings.lock().unwrap();
+        assert_eq!(w_list.len(), 1);
+        assert!(w_list[0].contains("SUBSCRIPTION_REQUIRED"));
     }
 }
