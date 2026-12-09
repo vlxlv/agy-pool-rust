@@ -1850,8 +1850,15 @@ pub async fn login_cmd_with_options(io: &mut Io<'_>, extra_opts: crate::accounts
     });
 
     let out_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    // A real terminal must see the auth URL and paste prompt while login waits (headless hosts
+    // have no browser); only in-memory test Io keeps the buffer and replays it afterwards.
+    let out_sink: Arc<Mutex<dyn Write + Send>> = if io.stdin_fd.is_some() {
+        Arc::new(Mutex::new(std::io::stdout()))
+    } else {
+        out_buf.clone()
+    };
     let bo_for_prompt = browser_opened.clone();
-    let stdout_for_prompt = out_buf.clone();
+    let stdout_for_prompt = out_sink.clone();
 
     let in_data = if io.stdin_fd.is_none() {
         let mut s = String::new();
@@ -1871,8 +1878,17 @@ pub async fn login_cmd_with_options(io: &mut Io<'_>, extra_opts: crate::accounts
             {
                 let mut out = stdout_for_prompt.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = writeln!(out);
+                let _ = writeln!(
+                    out,
+                    "After approving, the browser is redirected to a localhost URL; if that page fails to load"
+                );
+                let _ = writeln!(
+                    out,
+                    "(e.g. you opened the link on another machine), copy the full URL from the address bar."
+                );
                 let _ = writeln!(out, "Paste the authorization code or callback URL:");
                 let _ = write!(out, "> ");
+                let _ = out.flush();
             }
             if let Some(ref in_arc) = in_data {
                 let text = in_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -1894,7 +1910,7 @@ pub async fn login_cmd_with_options(io: &mut Io<'_>, extra_opts: crate::accounts
         browser_opener: Some(browser_opener),
         port_range: extra_opts.port_range,
         timeout: extra_opts.timeout,
-        stdout: Some(out_buf.clone()),
+        stdout: Some(out_sink),
     };
 
     let res = crate::accounts::login(opts).await;
