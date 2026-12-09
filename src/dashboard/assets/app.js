@@ -484,22 +484,509 @@ function poolSummary(poolKind = 'gemini') {
   return sum;
 }
 
-// Generation speed counts output and thinking tokens over the whole request; prompt tokens are not generated.
+// Generation speed counts output and thinking tokens.
+// Decode mode measures streaming throughput excluding TTFT: output / (total_ms - ttfb_ms).
+// E2E mode measures full model-call throughput: output / total_ms.
+const SHORT_SAMPLE_MIN_TOKENS = 16;
+const SHORT_SAMPLE_MIN_MS = 300;
+let speedMode = 'decode';
+try { if (localStorage.getItem('agy_speed_mode') === 'e2e') speedMode = 'e2e'; } catch (_) {}
+
 function outputTokens(ev) {
   return (Number(ev.output_tokens) || 0) + (Number(ev.thinking_tokens) || 0);
 }
-function outputSpeed(ev) {
+function measureSpeed(ev, mode = speedMode) {
   const tok = outputTokens(ev);
-  return ev.total_ms > 0 && tok > 0 ? (tok * 1000) / ev.total_ms : 0;
+  const totalMs = Number(ev.total_ms) || 0;
+  const ttfbMs = Number(ev.ttfb_ms) || 0;
+  if (tok <= 0 || totalMs <= 0) return { status: 'missing', value: null, tokens: tok, ms: 0 };
+  const ms = mode === 'decode' ? Math.max(0, totalMs - ttfbMs) : totalMs;
+  if (ms <= 0) return { status: 'missing', value: null, tokens: tok, ms: 0 };
+  if (tok < SHORT_SAMPLE_MIN_TOKENS || ms < SHORT_SAMPLE_MIN_MS) {
+    return { status: 'short', value: null, tokens: tok, ms };
+  }
+  return { status: 'ok', value: (tok * 1000) / ms, tokens: tok, ms };
+}
+function outputSpeed(ev, mode = speedMode) {
+  const m = measureSpeed(ev, mode);
+  return m.status === 'ok' ? m.value : 0;
+}
+function weightedSpeedStats(events, mode = speedMode) {
+  let validTok = 0, validMs = 0, validCount = 0, shortCount = 0;
+  for (const ev of events) {
+    const m = measureSpeed(ev, mode);
+    if (m.status === 'ok') {
+      validTok += m.tokens;
+      validMs += m.ms;
+      validCount += 1;
+    } else if (m.status === 'short') {
+      shortCount += 1;
+    }
+  }
+  return {
+    speed: validMs > 0 ? (validTok * 1000) / validMs : null,
+    validCount,
+    shortCount,
+    totalCount: events.length,
+  };
 }
 
-// Live pulse over the last 20 requests: smoothed speed and prompt-cache hit rate.
+// Provider-measured prompt cache reuse classification (strictly separates unknown from 0%).
+function cacheTier(prompt, cached) {
+  const p = Number(prompt);
+  if (!Number.isFinite(p) || p <= 0) return { tier: 'unknown', pct: null, label: 'Unknown' };
+  const c = Math.min(Math.max(0, Number(cached) || 0), p);
+  const pct = (c * 100) / p;
+  if (pct >= 70) return { tier: 'warm', pct, label: 'Warm' };
+  if (pct >= 10) return { tier: 'partial', pct, label: 'Partial' };
+  return { tier: 'cold', pct, label: 'Cold' };
+}
+
+// Local 5-minute idle Prompt Cache TTL heuristic per account (with sleep/clock-jump guard).
+const CACHE_TTL_WARN_SECS = 180;
+const CACHE_TTL_EXPIRE_SECS = 300;
+const accountLastUsedMs = new Map();
+let lastTickWallMs = Date.now();
+let clockJumpInvalidatedAt = 0;
+
+function recordAccountActivity(accountKey, tsMs) {
+  if (!accountKey || !Number.isFinite(tsMs) || tsMs <= 0) return;
+  const prev = accountLastUsedMs.get(accountKey) || 0;
+  if (tsMs > prev) accountLastUsedMs.set(accountKey, tsMs);
+}
+function cacheTtlState(acc, nowMs = Date.now()) {
+  if (clockJumpInvalidatedAt > 0 && nowMs - clockJumpInvalidatedAt < 5000) {
+    return { state: 'unknown', idleSecs: null, remainingSecs: null };
+  }
+  const byId = acc && acc.id ? (accountLastUsedMs.get(acc.id) || 0) : 0;
+  const byName = acc && acc.name ? (accountLastUsedMs.get(acc.name) || 0) : 0;
+  const fromDto = acc && Number(acc.last_used_at) > 0 ? Number(acc.last_used_at) * 1000 : 0;
+  const lastMs = Math.max(byId, byName, fromDto);
+  if (lastMs <= 0 || lastMs > nowMs + 60000) {
+    return { state: 'unknown', idleSecs: null, remainingSecs: null };
+  }
+  const idleSecs = Math.max(0, Math.floor((nowMs - lastMs) / 1000));
+  const remainingSecs = Math.max(0, CACHE_TTL_EXPIRE_SECS - idleSecs);
+  if (idleSecs < CACHE_TTL_WARN_SECS) return { state: 'warm', idleSecs, remainingSecs };
+  if (idleSecs < CACHE_TTL_EXPIRE_SECS) return { state: 'warn', idleSecs, remainingSecs };
+  return { state: 'expired', idleSecs, remainingSecs: 0 };
+}
+
+// Shared model context window limits & scheduled list prices (USD per 1M tokens).
+function contextLimitFor(model) {
+  const m = String(model || '').toLowerCase();
+  if (!m) return null;
+  if (m.includes('claude')) return 200000;
+  if (m.includes('gpt-')) return 128000;
+  if (m.includes('gemini')) return 1000000;
+  return null;
+}
+
+const MODEL_PRICES = {
+  // Gemini 4 Series (Frontier)
+  'gemini-4-carbon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
+  'gemini-4-argon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
+  'gemini-4-neon': [{ in: 3, out: 15, cache: 0.15 }],
+  'gemini-4-hydrogen': [{ in: 1.5, out: 7.5, cache: 0.075 }],
+  'gemini-carbon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
+  'gemini-argon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
+  'gemini-neon': [{ in: 3, out: 15, cache: 0.15 }],
+  'gemini-hydrogen': [{ in: 1.5, out: 7.5, cache: 0.075 }],
+  // Gemini 3.x Series
+  'gemini-3.8-flash': [{ until: '2027-01-01', in: 0.75, out: 3.75, cache: 0.075 }, { in: 1.5, out: 7.5, cache: 0.15 }],
+  'gemini-3.7-flash': [{ until: '2027-01-01', in: 0.75, out: 3.75, cache: 0.075 }, { in: 1.5, out: 7.5, cache: 0.15 }],
+  'gemini-3.6-flash': [{ until: '2027-01-01', in: 0.75, out: 3.75, cache: 0.075 }, { in: 1.5, out: 7.5, cache: 0.15 }],
+  'gemini-3.5-flash-lite': [{ in: 0.3, out: 2.5, cache: 0.03 }],
+  'gemini-3.5-flash': [{ in: 0.5, out: 3, cache: 0.05 }],
+  'gemini-3.1-flash-lite': [{ in: 0.25, out: 1.5, cache: 0.025 }],
+  'gemini-3.1-flash-image': [{ in: 0.5, out: 3, cache: 0.05 }],
+  'gemini-3.1-flash': [{ in: 0.5, out: 3, cache: 0.05 }],
+  'gemini-3.1-pro': [{ in: 2, out: 12, cache: 0.2, long: { in: 4, out: 18, cache: 0.4 } }],
+  'gemini-3-flash': [{ in: 0.5, out: 3, cache: 0.05 }],
+  'gemini-3-pro': [{ in: 2, out: 12, cache: 0.2, long: { in: 4, out: 18, cache: 0.4 } }],
+  // Gemini 2.5 Series
+  'gemini-2.5-pro': [{ in: 1.25, out: 10, cache: 0.125, long: { in: 2.5, out: 15, cache: 0.25 } }],
+  'gemini-2.5-flash': [{ in: 0.3, out: 2.5, cache: 0.03 }],
+  'gemini-2.5-flash-lite': [{ in: 0.1, out: 0.4, cache: 0.01 }],
+  // Gemini 2.0 & 1.x
+  'gemini-2.0-flash-lite': [{ in: 0.075, out: 0.3, cache: 0.01875 }],
+  'gemini-2.0-flash-thinking': [{ in: 0.1, out: 0.4, cache: 0.025 }],
+  'gemini-2.0-flash': [{ in: 0.1, out: 0.4, cache: 0.025 }],
+  'gemini-2.0-pro': [{ in: 1.25, out: 5, cache: 0.125 }],
+  'gemini-2.0': [{ in: 0.1, out: 0.4, cache: 0.025 }],
+  'gemini-1.5-flash-8b': [{ in: 0.0375, out: 0.15, cache: 0.009375, long: { in: 0.075, out: 0.3, cache: 0.01875 } }],
+  'gemini-1.5-flash': [{ in: 0.075, out: 0.3, cache: 0.01875, long: { in: 0.15, out: 0.6, cache: 0.0375 } }],
+  'gemini-1.5-pro': [{ in: 1.25, out: 5, cache: 0.3125, long: { in: 2.5, out: 10, cache: 0.625 } }],
+  'gemini-1.0-pro': [{ in: 0.5, out: 1.5, cache: 0.125 }],
+  'gemini-flash-lite': [{ in: 0.1, out: 0.4, cache: 0.01 }],
+  'gemini-flash': [{ in: 0.3, out: 2.5, cache: 0.03 }],
+  'gemini-pro': [{ in: 1.25, out: 5, cache: 0.125 }],
+  'text-embedding-004': [{ in: 0.04, out: 0, cache: 0.01 }],
+  'gemini-embedding': [{ in: 0.04, out: 0, cache: 0.01 }],
+  // Anthropic Claude 5.x / 4.x / 3.x
+  'claude-fable-5-2': [{ in: 8, out: 40, cache: 0.2 }],
+  'claude-opus-5-5': [{ in: 4, out: 20, cache: 0.2 }],
+  'claude-sonnet-5-5': [{ in: 2, out: 10, cache: 0.1 }],
+  'claude-haiku-5-5': [{ in: 0.1, out: 0.5, cache: 0.01, long: { in: 0.5, out: 2.5, cache: 0.05 } }],
+  'claude-opus-4-6': [{ in: 5, out: 25, cache: 0.5, long: { in: 10, out: 37.5, cache: 1 } }],
+  'claude-sonnet-4-6': [{ in: 3, out: 15, cache: 0.3 }],
+  'claude-opus-4-5': [{ in: 5, out: 25, cache: 0.5 }],
+  'claude-sonnet-4-5': [{ in: 3, out: 15, cache: 0.3, long: { in: 6, out: 22.5, cache: 0.6 } }],
+  'claude-haiku-4-5': [{ in: 1, out: 5, cache: 0.1 }],
+  'claude-opus-4-1': [{ in: 15, out: 75, cache: 1.5 }],
+  'claude-opus-4': [{ in: 15, out: 75, cache: 1.5 }],
+  'claude-sonnet-4': [{ in: 3, out: 15, cache: 0.3, long: { in: 6, out: 22.5, cache: 0.6 } }],
+  'claude-3-7-sonnet': [{ in: 3, out: 15, cache: 0.3 }],
+  'claude-3-5-sonnet': [{ in: 3, out: 15, cache: 0.3 }],
+  'claude-3-5-haiku': [{ in: 0.8, out: 4, cache: 0.08 }],
+  'claude-3-opus': [{ in: 15, out: 75, cache: 1.5 }],
+  'claude-3-sonnet': [{ in: 3, out: 15, cache: 0.3 }],
+  'claude-3-haiku': [{ in: 0.25, out: 1.25, cache: 0.03 }],
+  // OpenAI / Partner MaaS
+  'gpt-oss-120b': [{ in: 0.09, out: 0.36, cache: 0.09 }],
+};
+
+function priceFor(model, timestamp, promptTokens) {
+  let m = String(model || '').toLowerCase();
+  if (m.startsWith('models/')) m = m.slice(7);
+  const key = Object.keys(MODEL_PRICES).filter((k) => m.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  if (!key) return null;
+  const at = new Date(timestamp || Date.now());
+  const day = (isNaN(at) ? new Date() : at).toISOString().slice(0, 10);
+  const rate = MODEL_PRICES[key].find((r) => !r.until || day < r.until) || MODEL_PRICES[key][MODEL_PRICES[key].length - 1];
+  return promptTokens > 200000 && rate.long ? rate.long : rate;
+}
+function costOf(ev) {
+  const prompt = Number(ev.tokens) || 0;
+  const cached = Math.min(Number(ev.cached_tokens) || 0, prompt);
+  const rate = priceFor(ev.model, ev.timestamp, prompt);
+  if (!rate) return null;
+  return {
+    rate,
+    cost: ((prompt - cached) * rate.in + cached * rate.cache + outputTokens(ev) * rate.out) / 1e6,
+    saved: (cached * (rate.in - rate.cache)) / 1e6,
+  };
+}
+function priceUsage(data) {
+  const accounts = new Map();
+  const unknown = new Set();
+  const total = { cost: 0, saved: 0 };
+  let pricedTokens = 0;
+  let trackedTokens = 0;
+  for (const r of (data && data.by_model) || []) {
+    const tokens = Number(r.total_tokens) || 0;
+    trackedTokens += tokens;
+    const prompt = Number(r.prompt_tokens) || 0;
+    const rate = priceFor(r.model, r.day, r.long_context ? Infinity : 0);
+    if (!rate) {
+      if (tokens > 0) unknown.add(r.model || '(no model)');
+      continue;
+    }
+    const cached = Math.min(Number(r.cached_tokens) || 0, prompt);
+    const out = (Number(r.output_tokens) || 0) + (Number(r.thinking_tokens) || 0);
+    const cost = ((prompt - cached) * rate.in + cached * rate.cache + out * rate.out) / 1e6;
+    const saved = (cached * (rate.in - rate.cache)) / 1e6;
+    const a = accounts.get(r.account_id) || { cost: 0, saved: 0 };
+    a.cost += cost;
+    a.saved += saved;
+    accounts.set(r.account_id, a);
+    total.cost += cost;
+    total.saved += saved;
+    pricedTokens += tokens;
+  }
+  const all = Number(((data && data.summary) || {}).total_tokens) || 0;
+  return { accounts, total, unknown, untracked: Math.max(0, all - trackedTokens), unpricedKnown: trackedTokens - pricedTokens };
+}
+
+// Multi-currency with customizable FX rates.
+const CURRENCIES = {
+  USD: { symbol: '$', rate: 1, decimals: 2 },
+  CNY: { symbol: '¥', rate: 7.24, decimals: 2 },
+  EUR: { symbol: '€', rate: 0.92, decimals: 2 },
+  JPY: { symbol: '¥', rate: 152, decimals: 0 },
+  GBP: { symbol: '£', rate: 0.79, decimals: 2 },
+  HKD: { symbol: 'HK$', rate: 7.78, decimals: 2 },
+  TWD: { symbol: 'NT$', rate: 32.5, decimals: 0 },
+  KRW: { symbol: '₩', rate: 1380, decimals: 0 },
+  CAD: { symbol: 'C$', rate: 1.38, decimals: 2 },
+  AUD: { symbol: 'A$', rate: 1.53, decimals: 2 },
+};
+let currency = 'USD';
+let customFxRates = {};
+try { const c = (localStorage.getItem('agy_currency') || '').toUpperCase(); if (CURRENCIES[c]) currency = c; } catch (_) {}
+try { const fx = JSON.parse(localStorage.getItem('agy_custom_fx') || '{}'); if (fx && typeof fx === 'object') customFxRates = fx; } catch (_) {}
+
+function fxRateFor(code = currency) {
+  const c = String(code || 'USD').toUpperCase();
+  if (c === 'USD') return 1;
+  const custom = Number(customFxRates[c]);
+  if (Number.isFinite(custom) && custom > 0) return custom;
+  return (CURRENCIES[c] && CURRENCIES[c].rate) || 1;
+}
+function fmtMoney(usd, code = currency) {
+  const n = Number(usd);
+  if (!Number.isFinite(n)) return '—';
+  const c = String(code || 'USD').toUpperCase();
+  const meta = CURRENCIES[c] || CURRENCIES.USD;
+  const v = n * fxRateFor(c);
+  const dec = meta.decimals === 0 ? 0 : (v > 0 && v < 0.01 ? 4 : meta.decimals);
+  return meta.symbol + v.toFixed(dec);
+}
+function setCurrency(code) {
+  const c = String(code || 'USD').toUpperCase();
+  if (!CURRENCIES[c]) return;
+  currency = c;
+  try { localStorage.setItem('agy_currency', currency); } catch (_) {}
+  syncCurrencyUI();
+  callHook('currency', currency);
+}
+function promptCustomFx() {
+  if (currency === 'USD') {
+    showToast(t('fx_usd_fixed'));
+    return;
+  }
+  const curRate = fxRateFor(currency);
+  const input = prompt(t('fx_prompt', { code: currency, rate: curRate }), String(curRate));
+  if (input === null) return;
+  const trimmed = input.trim();
+  if (trimmed === '' || trimmed === '0') {
+    delete customFxRates[currency];
+  } else {
+    const val = Number(trimmed);
+    if (!Number.isFinite(val) || val <= 0) {
+      showToast(t('fx_invalid'), true);
+      return;
+    }
+    customFxRates[currency] = val;
+  }
+  try { localStorage.setItem('agy_custom_fx', JSON.stringify(customFxRates)); } catch (_) {}
+  syncCurrencyUI();
+  callHook('currency', currency);
+}
+function syncCurrencyUI() {
+  document.querySelectorAll('select[data-currency-select]').forEach((sel) => {
+    sel.value = currency;
+    sel.title = currency === 'USD' ? 'USD (1.00)' : `1 USD = ${fxRateFor(currency)} ${currency}`;
+  });
+  document.querySelectorAll('button[data-currency]').forEach((b) => {
+    const on = String(b.dataset.currency || '').toUpperCase() === currency;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+// Passive Est. API-Eqv Cap helper (costUsd / burnedFrac, confidence tiered at 1% and 5%).
+function estimateQuotaCap(costUsd, burnedFrac) {
+  if (!Number.isFinite(costUsd) || costUsd <= 0 || !Number.isFinite(burnedFrac) || burnedFrac < 0.01) {
+    return { capUsd: null, confidence: 'none', burnedPct: Number.isFinite(burnedFrac) ? burnedFrac * 100 : 0 };
+  }
+  return {
+    capUsd: costUsd / burnedFrac,
+    confidence: burnedFrac >= 0.05 ? 'current' : 'preliminary',
+    burnedPct: burnedFrac * 100,
+  };
+}
+
+// Safe export helpers (formula-injection neutralization for CSV, cell escaping for Markdown).
+function csvSafeCell(v) {
+  if (v === null || v === undefined) return '';
+  let s = String(v).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const trimmed = s.replace(/^[\s]+/, '');
+  if (trimmed && /^[=+\-@\t\r]/.test(trimmed)) {
+    s = "'" + s;
+  }
+  if (/[",\n]/.test(s)) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+function mdSafeCell(v) {
+  if (v === null || v === undefined) return '—';
+  return String(v).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Lightweight i18n (EN / 中文)
+const I18N = {
+  en: {
+    nav_pool: 'Pool',
+    nav_traffic: 'Traffic',
+    config_health: 'Config & health',
+    pool_gemini_title: 'Gemini quota pool',
+    pool_3p_title: 'Claude & GPT (3P) quota pool',
+    quota_5h: '5-Hour Quota',
+    quota_weekly: 'Weekly Quota',
+    routable_pool: 'Routable Account Pool',
+    runway_title: 'Runway at Current Pace',
+    throughput_title: 'Gateway Throughput',
+    quota_hist_title: 'Quota burn history (Gemini)',
+    show_full_emails: 'Show full emails',
+    refresh_all: 'Refresh all quotas',
+    sort_default: 'Default order',
+    sort_bottleneck: 'Bottleneck first',
+    col_account: 'Account',
+    col_state: 'State',
+    col_5h: '5-hour quota',
+    col_weekly: 'Weekly quota',
+    col_requests: 'Requests',
+    col_inflight: 'In flight',
+    col_actions: 'Actions',
+    est_cap_label: 'Est. API-Eqv Cap',
+    est_cap_prelim: 'Preliminary (<5%)',
+    est_cap_current: 'Current Cycle',
+    est_cap_none: 'Need ≥1% burn',
+    est_cap_rem: 'Est. remaining',
+    ttl_warm: 'Cache hot',
+    ttl_warn: 'TTL expiring',
+    ttl_expired: 'TTL cold',
+    bottleneck_tag: 'Bottleneck',
+    req_title: 'Requests',
+    tab_recent: 'Recent',
+    tab_by_model: 'By model',
+    gen_only: 'Generations only',
+    pause: 'Pause',
+    resume: 'Resume',
+    clear: 'Clear',
+    tok_usage_title: 'Token usage',
+    by_account: 'By account',
+    by_model: 'By model',
+    speed_decode: 'Decode',
+    speed_e2e: 'E2E',
+    short_sample: 'short',
+    filter_all: 'All',
+    filter_slow_ttft: 'Slow TTFT ≥5s',
+    filter_cache_miss: 'Cache Miss',
+    filter_high_ctx: 'High Context',
+    filter_high_cost: 'High Cost ≥$0.25',
+    roi_label: 'Plan ROI Ref',
+    roi_off: 'Off',
+    roi_custom: 'Custom…',
+    roi_note: 'API-equivalent reference ratio, not actual billing.',
+    fx_usd_fixed: 'USD is the base currency (1.0). Switch currency first to set a custom FX rate.',
+    fx_prompt: 'Custom FX rate for {code} per 1 USD (current: {rate}; leave blank to reset):',
+    fx_invalid: 'FX rate must be a positive number.',
+    exported: 'Exported {name}',
+  },
+  zh: {
+    nav_pool: '账号池',
+    nav_traffic: '流量监控',
+    config_health: '配置与健康',
+    pool_gemini_title: 'Gemini 配额池',
+    pool_3p_title: 'Claude & GPT (3P) 配额池',
+    quota_5h: '5 小时配额',
+    quota_weekly: '周配额',
+    routable_pool: '可路由账号池',
+    runway_title: '当前速率续航',
+    throughput_title: '网关吞吐',
+    quota_hist_title: '配额消耗曲线 (Gemini)',
+    show_full_emails: '显示完整邮箱',
+    refresh_all: '刷新全部配额',
+    sort_default: '默认顺序',
+    sort_bottleneck: '瓶颈窗口优先',
+    col_account: '账号',
+    col_state: '状态',
+    col_5h: '5 小时配额',
+    col_weekly: '周配额',
+    col_requests: '请求数',
+    col_inflight: '进行中',
+    col_actions: '操作',
+    est_cap_label: '等效 API 上限',
+    est_cap_prelim: '初步估算 (<5%)',
+    est_cap_current: '当前周期',
+    est_cap_none: '需 ≥1% 消耗',
+    est_cap_rem: '剩余等效',
+    ttl_warm: '缓存热窗',
+    ttl_warn: '即将过期',
+    ttl_expired: '缓存已冷',
+    bottleneck_tag: '瓶颈',
+    req_title: '请求流',
+    tab_recent: '最近请求',
+    tab_by_model: '按模型',
+    gen_only: '仅生成请求',
+    pause: '暂停',
+    resume: '继续',
+    clear: '清空',
+    tok_usage_title: 'Token 用量与价值',
+    by_account: '按账号',
+    by_model: '按模型',
+    speed_decode: 'Decode 解码',
+    speed_e2e: 'E2E 端到端',
+    short_sample: '短样本',
+    filter_all: '全部',
+    filter_slow_ttft: '慢首字 ≥5s',
+    filter_cache_miss: '缓存未命中',
+    filter_high_ctx: '高上下文',
+    filter_high_cost: '高成本 ≥$0.25',
+    roi_label: '订阅 ROI 参考',
+    roi_off: '关闭',
+    roi_custom: '自定义…',
+    roi_note: '仅为 API 等效参考倍率，非实际账单。',
+    fx_usd_fixed: 'USD 为基准币种 (1.0)，请先切换其他币种再自定义汇率。',
+    fx_prompt: '设置 1 USD 对应 {code} 汇率（当前 {rate}，留空恢复默认）：',
+    fx_invalid: '汇率必须为正数。',
+    exported: '已导出 {name}',
+  },
+};
+
+let uiLang = 'en';
+let savedLang = null;
+try { savedLang = localStorage.getItem('agy_lang'); } catch (_) {}
+if (savedLang === 'zh' || savedLang === 'en') {
+  uiLang = savedLang;
+} else if (typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')) {
+  uiLang = 'zh';
+}
+
+function t(key, params) {
+  const dict = I18N[uiLang] || I18N.en;
+  let str = dict[key] !== undefined ? dict[key] : (I18N.en[key] || key);
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+    }
+  }
+  return str;
+}
+function applyI18n() {
+  document.documentElement.lang = uiLang === 'zh' ? 'zh-CN' : 'en';
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.dataset.i18n;
+    if (key) el.textContent = t(key);
+  });
+  const langBtn = $('lang-btn');
+  if (langBtn) {
+    langBtn.textContent = uiLang === 'zh' ? 'EN' : '中文';
+    langBtn.title = uiLang === 'zh' ? 'Switch to English' : '切换为中文';
+  }
+}
+const langBtnEl = $('lang-btn');
+if (langBtnEl) {
+  langBtnEl.addEventListener('click', () => {
+    uiLang = uiLang === 'zh' ? 'en' : 'zh';
+    try { localStorage.setItem('agy_lang', uiLang); } catch (_) {}
+    applyI18n();
+    renderPulse();
+    callHook('lang', uiLang);
+  });
+}
+applyI18n();
+
+// Live pulse over the last 20 requests: weighted speed (ratio of sums) and prompt-cache hit rate.
 function pulseStats() {
   const recent = eventList.slice(0, 20);
-  let speedSum = 0, speedN = 0, prompt = 0, cached = 0, thinking = 0, out = 0;
+  const sp = weightedSpeedStats(recent, speedMode);
+  let prompt = 0, cached = 0, thinking = 0, out = 0;
   for (const ev of recent) {
-    const s = outputSpeed(ev);
-    if (s > 0) { speedSum += s; speedN += 1; }
     const p = Number(ev.tokens) || 0;
     prompt += p;
     cached += Math.min(Number(ev.cached_tokens) || 0, p);
@@ -508,7 +995,9 @@ function pulseStats() {
   }
   return {
     count: recent.length,
-    speed: speedN ? speedSum / speedN : null,
+    speed: sp.speed,
+    speedValid: sp.validCount,
+    speedShort: sp.shortCount,
     cacheRate: prompt > 0 ? (cached * 100) / prompt : null,
     cached,
     thinkingShare: out + thinking > 0 ? (thinking * 100) / (out + thinking) : null,
@@ -516,12 +1005,16 @@ function pulseStats() {
 }
 function renderPulse() {
   const p = pulseStats();
+  const modeTag = speedMode === 'decode' ? 'D' : 'E';
   $('pulse-speed').textContent = p.speed === null ? '— tok/s' : `${p.speed.toFixed(1)} tok/s`;
+  $('pulse-speed').title = speedMode === 'decode' ? 'Weighted Decode speed (excl. TTFT)' : 'Weighted E2E model-call speed';
   $('pulse-cache').textContent = p.cacheRate === null ? '— cache' : `${p.cacheRate.toFixed(1)}% cache`;
   const pool = poolSummary();
   $('pop-quota').textContent = pool.five === null ? '—' : `${pool.five.toFixed(1)}%`;
   $('pop-reset').textContent = pool.nextFiveMs === null ? '—' : formatDuration(secondsUntil(pool.nextFiveMs));
-  $('pop-speed').textContent = p.speed === null ? '—' : `${p.speed.toFixed(1)} tok/s`;
+  $('pop-speed').textContent = p.speed === null
+    ? (p.speedShort > 0 ? `${t('short_sample')} (${p.speedShort})` : '—')
+    : `${p.speed.toFixed(1)} tok/s (${modeTag} · ${p.speedValid}/${p.count})`;
   $('pop-thinking').textContent = p.thinkingShare === null ? '—' : `${p.thinkingShare.toFixed(0)}%`;
   const lat = statusData && statusData.latency;
   $('pop-ttft').textContent = lat ? `${fmtMs(lat.ttfb_p50_ms)} / ${fmtMs(lat.ttfb_p95_ms)}` : '—';
@@ -534,7 +1027,9 @@ function renderPulse() {
   alertBox.textContent = low.length === 1
     ? `${low[0].name} is below 15% of its 5-hour quota.`
     : `${low.length} accounts are below 15% of their 5-hour quota.`;
-  $('pop-sample').textContent = p.count ? `From the last ${p.count} requests.` : 'No requests yet.';
+  $('pop-sample').textContent = p.count
+    ? `${speedMode === 'decode' ? 'Decode' : 'E2E'} · ${p.speedValid}/${p.count} valid samples`
+    : 'No requests yet.';
 }
 
 // Live event stream
@@ -555,6 +1050,10 @@ function handleAuditEvent(data) {
     if (isDup) return;
     eventList.unshift(ev);
     if (eventList.length > EVENT_CAP) eventList.pop();
+    if (ev.status < 400 && ev.account) {
+      const tsMs = ev.timestamp ? Date.parse(ev.timestamp) : Date.now();
+      recordAccountActivity(ev.account, Number.isFinite(tsMs) ? tsMs : Date.now());
+    }
     renderPulse();
     callHook('audit', ev);
   } catch (err) {
@@ -689,6 +1188,12 @@ function start() {
   }, 5000);
   // 1s local tick: countdowns and uptime move without refetching.
   setInterval(() => {
+    const nowWall = Date.now();
+    const gapMs = nowWall - lastTickWallMs;
+    if (gapMs >= 90000 || gapMs < -5000) {
+      clockJumpInvalidatedAt = nowWall;
+    }
+    lastTickWallMs = nowWall;
     if (statusData && statusData.uptime_secs !== undefined) {
       statusData.uptime_secs += 1;
       renderUptime();

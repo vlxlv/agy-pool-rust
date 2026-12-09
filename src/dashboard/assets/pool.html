@@ -63,8 +63,8 @@
       agy-pool
     </a>
     <nav class="nav" aria-label="Pages">
-      <a href="/dashboard" aria-current="page">Pool</a>
-      <a href="/dashboard/traffic">Traffic</a>
+      <a href="/dashboard" aria-current="page" data-i18n="nav_pool">Pool</a>
+      <a href="/dashboard/traffic" data-i18n="nav_traffic">Traffic</a>
     </nav>
     <div class="tools">
       <div class="pulse">
@@ -86,11 +86,12 @@
       </div>
       <span class="chip" id="conn" title="Connecting"><span id="conn-dot" class="dot wait"></span><span id="conn-text">Connecting</span></span>
       <button id="version-btn" type="button" class="chip version-btn"><span id="version-pill" class="num">…</span><span id="version-update-badge" class="update-flag" hidden></span></button>
-      <button id="config-btn" type="button" class="chip" hidden>Config &amp; health</button>
+      <button id="config-btn" type="button" class="chip" hidden data-i18n="config_health">Config &amp; health</button>
       <select id="strategy-select" aria-label="Routing strategy" title="Routing strategy" hidden>
         <option value="smart">Smart routing</option>
         <option value="max_quota">Most quota first</option>
       </select>
+      <button id="lang-btn" type="button" class="chip" title="Switch language">中文</button>
       <div id="theme-switcher" class="theme-switcher" role="group" aria-label="Theme">
         <button type="button" class="theme-btn" data-theme-value="system" title="Follow the system theme" aria-pressed="true">Auto</button>
         <button type="button" class="theme-btn" data-theme-value="light" aria-pressed="false">Light</button>
@@ -123,7 +124,7 @@
           <div class="gauge">
             <svg id="gauge" viewBox="0 0 100 70" role="img" aria-label="5-hour quota by account"></svg>
             <div class="gauge-read">
-              <div class="gauge-label">5-Hour Quota</div>
+              <div class="gauge-label" data-i18n="quota_5h">5-Hour Quota</div>
               <div class="big num" id="pool-5h-pct">—</div>
               <div class="sub">Next reset in <strong id="pool-next-reset" class="num">—</strong></div>
             </div>
@@ -131,17 +132,22 @@
           <div class="gauge">
             <svg id="gauge-weekly" viewBox="0 0 100 70" role="img" aria-label="Weekly quota by account"></svg>
             <div class="gauge-read">
-              <div class="gauge-label">Weekly Quota</div>
+              <div class="gauge-label" data-i18n="quota_weekly">Weekly Quota</div>
               <div class="big num" id="pool-weekly-pct">—</div>
               <div class="sub">Next reset in <strong id="pool-weekly-reset" class="num">—</strong></div>
             </div>
           </div>
         </div>
+        <div class="cap-meta" id="pool-cap-meta" title="Passive estimate: paired API-equivalent spend divided by observed quota burn (no synthetic probes)">
+          <span data-i18n="est_cap_label">Est. API-Eqv Cap</span>: <strong class="num" id="pool-cap-val">—</strong>
+          <span class="badge" id="pool-cap-conf">—</span>
+          <span id="pool-cap-rem" class="num"></span>
+        </div>
       </div>
       <div class="hero-stack">
         <article class="pulse-card">
           <div class="pulse-head">
-            <span>Routable Account Pool</span>
+            <span data-i18n="routable_pool">Routable Account Pool</span>
             <span class="badge teal" id="pool-ready-badge">Ready</span>
           </div>
           <div class="pulse-main">
@@ -152,7 +158,7 @@
         </article>
         <article class="pulse-card">
           <div class="pulse-head">
-            <span>Runway at Current Pace</span>
+            <span data-i18n="runway_title">Runway at Current Pace</span>
             <span class="badge violet" id="metric-forecast-window">12h</span>
           </div>
           <div class="pulse-main">
@@ -162,7 +168,7 @@
         </article>
         <article class="pulse-card lead">
           <div class="pulse-head">
-            <span>Gateway Throughput</span>
+            <span data-i18n="throughput_title">Gateway Throughput</span>
             <span class="pulse-accent"><span id="metric-qps" class="num">0.00</span> req/s</span>
           </div>
           <div class="pulse-main">
@@ -177,7 +183,7 @@
     <section class="section" aria-labelledby="quota-hist-title">
       <div class="chart-card">
         <div class="chart-card-head">
-          <span class="chart-card-title" id="quota-hist-title">Quota burn history (Gemini)</span>
+          <span class="chart-card-title" id="quota-hist-title" data-i18n="quota_hist_title">Quota burn history (Gemini)</span>
           <div class="quota-hist-legend" id="quota-hist-legend"></div>
           <div class="seg" id="quota-hist-seg" role="group" aria-label="History window">
             <button type="button" class="active" data-qh-hours="24">24h</button>
@@ -198,8 +204,8 @@
             <span id="bulk-status-text">Pool active &amp; ready</span>
           </div>
           <div class="tools-row">
-            <label class="toggle" id="show-email-label"><input type="checkbox" id="show_email" name="show_email"> <span>Show full emails</span></label>
-            <button id="refresh-all-btn" type="button" class="btn" hidden>Refresh all quotas</button>
+            <label class="toggle" id="show-email-label"><input type="checkbox" id="show_email" name="show_email"> <span data-i18n="show_full_emails">Show full emails</span></label>
+            <button id="refresh-all-btn" type="button" class="btn" hidden data-i18n="refresh_all">Refresh all quotas</button>
           </div>
         </div>
         <div class="daily-filters">
@@ -213,6 +219,10 @@
             <button type="button" class="filter-pill" data-filter="warning">Warning</button>
             <button type="button" class="filter-pill" data-filter="disabled">Disabled</button>
           </div>
+          <div class="seg" id="account-sort-seg" role="group" aria-label="Sort accounts">
+            <button type="button" class="active" data-sort="default" data-i18n="sort_default">Default order</button>
+            <button type="button" data-sort="bottleneck" data-i18n="sort_bottleneck" title="Sort by lowest remaining quota across 5h & weekly windows">Bottleneck first</button>
+          </div>
           <div class="account-count-wrap">
             <span class="count" id="accounts-count-badge">0 accounts</span>
           </div>
@@ -224,13 +234,13 @@
           <table>
             <thead>
               <tr>
-                <th>Account</th>
-                <th>State</th>
-                <th>5-hour quota</th>
-                <th>Weekly quota</th>
-                <th>Requests</th>
-                <th>In flight</th>
-                <th id="actions-col" hidden>Actions</th>
+                <th data-i18n="col_account">Account</th>
+                <th data-i18n="col_state">State</th>
+                <th data-i18n="col_5h">5-hour quota</th>
+                <th data-i18n="col_weekly">Weekly quota</th>
+                <th class="hide-narrow" data-i18n="col_requests">Requests</th>
+                <th class="hide-narrow" data-i18n="col_inflight">In flight</th>
+                <th id="actions-col" hidden data-i18n="col_actions">Actions</th>
               </tr>
             </thead>
             <tbody id="accounts-table-body">
@@ -302,7 +312,7 @@
 
     function syncPoolKindUI() {
       const title = $('pool-gauge-title');
-      if (title) title.textContent = quotaPoolKind === '3p' ? 'Claude & GPT (3P) quota pool' : 'Gemini quota pool';
+      if (title) title.textContent = quotaPoolKind === '3p' ? t('pool_3p_title') : t('pool_gemini_title');
       document.querySelectorAll('#pool-kind-seg button').forEach((b) => {
         const on = b.dataset.poolKind === quotaPoolKind;
         b.classList.toggle('active', on);
@@ -395,6 +405,101 @@
 
     let accountFilter = 'all';
     let accountSearch = '';
+    let accountSort = 'default';
+    try { if (localStorage.getItem('agy_account_sort') === 'bottleneck') accountSort = 'bottleneck'; } catch (_) {}
+    let latestBurnWindows = new Map();
+    let latestTokens7d = null;
+
+    function syncAccountSortUI() {
+      document.querySelectorAll('#account-sort-seg button[data-sort]').forEach((b) => {
+        const on = b.dataset.sort === accountSort;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    syncAccountSortUI();
+    $('account-sort-seg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-sort]');
+      if (!btn || btn.dataset.sort === accountSort) return;
+      accountSort = btn.dataset.sort;
+      try { localStorage.setItem('agy_account_sort', accountSort); } catch (_) {}
+      syncAccountSortUI();
+      renderAccountsTable();
+    });
+
+    function minQuotaPct(acc) {
+      const vals = [acc.five_hour, acc.weekly, acc.third_party_5h, acc.third_party_weekly]
+        .filter((w) => w && Number.isFinite(Number(w.remaining_percent)))
+        .map((w) => clampPct(w.remaining_percent));
+      return vals.length ? Math.min(...vals) : 101;
+    }
+    function bottleneckWindowFor(acc) {
+      const f5 = acc.five_hour ? clampPct(acc.five_hour.remaining_percent) : null;
+      const fw = acc.weekly ? clampPct(acc.weekly.remaining_percent) : null;
+      if (f5 === null && fw === null) return null;
+      if (f5 !== null && fw === null) return f5 < 80 ? '5h' : null;
+      if (fw !== null && f5 === null) return fw < 80 ? 'wk' : null;
+      if (Math.min(f5, fw) >= 80) return null;
+      return f5 <= fw ? '5h' : 'wk';
+    }
+    function renderTtlPillHtml(acc, safeId) {
+      const ttl = cacheTtlState(acc);
+      if (ttl.state === 'unknown') return '';
+      if (ttl.state === 'warm') {
+        return `<span class="ttl-pill warm" id="ttl-${safeId}" title="Local 5m idle prompt-cache heuristic (not provider-measured)">${escapeHtml(t('ttl_warm'))} ${formatDuration(ttl.remainingSecs)}</span>`;
+      }
+      if (ttl.state === 'warn') {
+        return `<span class="ttl-pill warn" id="ttl-${safeId}" title="Local 5m idle prompt-cache heuristic: >3m idle, expiring soon">${escapeHtml(t('ttl_warn'))} ${formatDuration(ttl.remainingSecs)}</span>`;
+      }
+      return `<span class="ttl-pill expired" id="ttl-${safeId}" title="Local 5m idle prompt-cache heuristic: >=5m idle">${escapeHtml(t('ttl_expired'))}</span>`;
+    }
+
+    function renderPoolCapEstimate() {
+      const valEl = $('pool-cap-val');
+      const confEl = $('pool-cap-conf');
+      const remEl = $('pool-cap-rem');
+      if (!valEl || !confEl || !remEl) return;
+      if (!latestTokens7d || latestBurnWindows.size === 0) {
+        valEl.textContent = '—';
+        confEl.textContent = t('est_cap_none');
+        confEl.className = 'badge';
+        remEl.textContent = '';
+        return;
+      }
+      const priced = priceUsage(latestTokens7d);
+      let sumCost = 0, sumBurn = 0, matchedAccounts = 0;
+      for (const [accId, bw] of latestBurnWindows.entries()) {
+        const money = priced.accounts.get(accId);
+        if (!money || money.cost <= 0) continue;
+        // Prefer weekly burn when paired with 7d spend (fallback to 5h if weekly untouched).
+        const burn = bw.weekly_burned >= 0.01 ? bw.weekly_burned : (bw.five_hour_burned >= 0.01 ? bw.five_hour_burned : 0);
+        if (burn >= 0.01) {
+          sumCost += money.cost;
+          sumBurn += burn;
+          matchedAccounts += 1;
+        }
+      }
+      const avgBurn = matchedAccounts > 0 ? sumBurn / matchedAccounts : 0;
+      const est = estimateQuotaCap(sumCost, sumBurn);
+      if (est.capUsd === null) {
+        valEl.textContent = '—';
+        confEl.textContent = t('est_cap_none');
+        confEl.className = 'badge';
+        remEl.textContent = '';
+        return;
+      }
+      const perAccountCap = est.capUsd;
+      const totalPoolCap = perAccountCap * Math.max(1, accountsData.filter((a) => a.scheduler_state !== 'disabled').length);
+      valEl.textContent = `${fmtMoney(perAccountCap)}/acct · ${fmtMoney(totalPoolCap)} pool`;
+      const isCurrent = avgBurn >= 0.05;
+      confEl.textContent = isCurrent ? t('est_cap_current') : t('est_cap_prelim');
+      confEl.className = isCurrent ? 'badge teal' : 'badge amber';
+      const pool = poolSummary(quotaPoolKind);
+      const remPct = pool.weekly !== null ? pool.weekly : pool.five;
+      remEl.textContent = remPct !== null
+        ? `${t('est_cap_rem')}: ~${fmtMoney(totalPoolCap * (remPct / 100))}`
+        : '';
+    }
 
     function stateBadgeClass(st) {
       if (st === 'active') return 'teal';
@@ -404,13 +509,14 @@
       return '';
     }
 
-    function quotaCell(win, tpWin, kind, tpKind, safeId) {
+    function quotaCell(win, tpWin, kind, tpKind, safeId, isBottleneck) {
       if (!win && !tpWin) return '<span class="faint">No data yet</span>';
+      const bnTag = isBottleneck ? `<span class="tag bottleneck" title="Lower remaining window">${escapeHtml(t('bottleneck_tag'))}</span>` : '';
       let primary = '<span class="faint">No Gemini data</span>';
       if (win) {
         const pct = clampPct(win.remaining_percent);
         const reset = win._deadlineMs !== undefined ? formatDuration(secondsUntil(win._deadlineMs)) : '—';
-        primary = `<div class="quota-line"><span class="num">${pct.toFixed(1)}%</span><span class="num faint" id="reset-${kind}-${safeId}" title="Time until this window resets">${reset}</span></div>
+        primary = `<div class="quota-line"><span><span class="num">${pct.toFixed(1)}%</span>${bnTag}</span><span class="num faint" id="reset-${kind}-${safeId}" title="Time until this window resets">${reset}</span></div>
           <div class="daily-bar meter ${levelClass(pct)}"><i style="width:${pct}%"></i></div>`;
       }
       let secondary = '';
@@ -422,7 +528,7 @@
             <div class="daily-bar sub ${levelClass(tpPct)}"><i style="width:${tpPct}%"></i></div>
           </div>`;
       }
-      return `<div class="quota">${primary}${secondary}</div>`;
+      return `<div class="quota${isBottleneck ? ' quota-bottleneck' : ''}">${primary}${secondary}</div>`;
     }
 
     function renderAccountsTable() {
@@ -454,12 +560,21 @@
         return;
       }
 
-      const canReorder = accountFilter === 'all' && !accountSearch.trim();
+      const canReorder = accountFilter === 'all' && !accountSearch.trim() && accountSort === 'default';
+      if (accountSort === 'bottleneck') {
+        filtered.sort((a, b) => {
+          const da = a.scheduler_state === 'disabled' ? 1 : 0;
+          const db = b.scheduler_state === 'disabled' ? 1 : 0;
+          if (da !== db) return da - db;
+          return minQuotaPct(a) - minQuotaPct(b);
+        });
+      }
       let html = '';
       for (const [i, acc] of filtered.entries()) {
         const safeId = sanitizeId(acc.id);
         const id = escapeHtml(acc.id);
         const email = showEmailAllowed && showEmail && acc.email ? acc.email : (acc.email_masked || '—');
+        const bnWin = bottleneckWindowFor(acc);
         const actions = !controlEnabled ? '' : `<td><div class="row-actions">
             ${acc.storage_status === 'disabled'
               ? `<button class="row-btn" data-act="enable" data-id="${id}">Enable</button>`
@@ -485,6 +600,8 @@
         const coolText = acc.scheduler_state === 'cooling' && acc._cooldownDeadlineMs
           ? ` <span class="num" id="cool-${safeId}">${formatDuration(secondsUntil(acc._cooldownDeadlineMs))}</span>` : '';
         const metaParts = [];
+        const ttlHtml = renderTtlPillHtml(acc, safeId);
+        if (ttlHtml) metaParts.push(ttlHtml);
         if (Number(acc.error_count) > 0) metaParts.push(`<span class="num">${acc.error_count} err${acc.error_count === 1 ? '' : 's'}</span>`);
         if (acc.validation_url) metaParts.push(`<button type="button" class="row-btn" data-act="verify" data-id="${id}">Verify</button>`);
         const stateMeta = metaParts.length ? `<div class="state-meta">${metaParts.join('')}</div>` : '';
@@ -493,10 +610,10 @@
             <span class="acc-email">${escapeHtml(email)}</span>
             ${modelsHtml}</div></div></td>
           <td><span class="badge ${stateBadgeClass(acc.scheduler_state)}">${escapeHtml(acc.scheduler_state)}${coolText}</span>${stateMeta}</td>
-          <td>${quotaCell(acc.five_hour, acc.third_party_5h, '5h', 'tp5h', safeId)}</td>
-          <td>${quotaCell(acc.weekly, acc.third_party_weekly, 'wk', 'tpwk', safeId)}</td>
-          <td class="num">${acc.hits.toLocaleString()}</td>
-          <td class="num ${acc.in_flight > 0 ? '' : 'faint'}">${acc.in_flight}</td>
+          <td>${quotaCell(acc.five_hour, acc.third_party_5h, '5h', 'tp5h', safeId, bnWin === '5h')}</td>
+          <td>${quotaCell(acc.weekly, acc.third_party_weekly, 'wk', 'tpwk', safeId, bnWin === 'wk')}</td>
+          <td class="num hide-narrow">${acc.hits.toLocaleString()}</td>
+          <td class="num hide-narrow ${acc.in_flight > 0 ? '' : 'faint'}">${acc.in_flight}</td>
           ${actions}
         </tr>`;
       }
@@ -513,6 +630,20 @@
         }
         const coolEl = acc._cooldownDeadlineMs && document.getElementById(`cool-${safeId}`);
         if (coolEl) coolEl.textContent = formatDuration(secondsUntil(acc._cooldownDeadlineMs));
+        const ttlEl = document.getElementById(`ttl-${safeId}`);
+        if (ttlEl) {
+          const ttl = cacheTtlState(acc);
+          if (ttl.state === 'warm') {
+            ttlEl.className = 'ttl-pill warm';
+            ttlEl.textContent = `${t('ttl_warm')} ${formatDuration(ttl.remainingSecs)}`;
+          } else if (ttl.state === 'warn') {
+            ttlEl.className = 'ttl-pill warn';
+            ttlEl.textContent = `${t('ttl_warn')} ${formatDuration(ttl.remainingSecs)}`;
+          } else if (ttl.state === 'expired') {
+            ttlEl.className = 'ttl-pill expired';
+            ttlEl.textContent = t('ttl_expired');
+          }
+        }
       }
       renderResetTimes();
     }
@@ -698,7 +829,18 @@
         const res = await agyFetch(`/api/v1/quota/history?hours=${quotaHistHours}`);
         if (!res.ok) return;
         const data = await res.json();
+        latestBurnWindows = new Map((data.burn_windows || []).map((b) => [b.account_id, b]));
         drawQuotaHistory(data);
+        renderPoolCapEstimate();
+      } catch (_) {}
+    }
+
+    async function fetchTokensForCap() {
+      try {
+        const res = await agyFetch('/api/v1/tokens?range=7d');
+        if (!res.ok) return;
+        latestTokens7d = await res.json();
+        renderPoolCapEstimate();
       } catch (_) {}
     }
 
@@ -718,10 +860,23 @@
         $('actions-col').hidden = !controlEnabled;
         fetchForecast();
         fetchQuotaHistory();
+        fetchTokensForCap();
       },
       poll() {
         fetchForecast();
-        if (++quotaHistPolls % 6 === 0) fetchQuotaHistory();
+        if (++quotaHistPolls % 6 === 0) {
+          fetchQuotaHistory();
+          fetchTokensForCap();
+        }
+      },
+      lang() {
+        syncPoolKindUI();
+        renderHero();
+        renderAccountsTable();
+        renderPoolCapEstimate();
+      },
+      currency() {
+        renderPoolCapEstimate();
       },
       tick: tickCountdowns,
       status(s) { showLiveCounts(s.in_flight_requests, s.qps); },
@@ -737,6 +892,7 @@
         $('accounts-count-badge').textContent = `${data.total_accounts} total`;
         renderGauge();
         renderHero();
+        renderPoolCapEstimate();
         renderAccountsTable();
       },
     });

@@ -57,8 +57,8 @@
       agy-pool
     </a>
     <nav class="nav" aria-label="Pages">
-      <a href="/dashboard">Pool</a>
-      <a href="/dashboard/traffic" aria-current="page">Traffic</a>
+      <a href="/dashboard" data-i18n="nav_pool">Pool</a>
+      <a href="/dashboard/traffic" aria-current="page" data-i18n="nav_traffic">Traffic</a>
     </nav>
     <div class="tools">
       <div class="pulse">
@@ -80,11 +80,12 @@
       </div>
       <span class="chip" id="conn" title="Connecting"><span id="conn-dot" class="dot wait"></span><span id="conn-text">Connecting</span></span>
       <button id="version-btn" type="button" class="chip version-btn"><span id="version-pill" class="num">…</span><span id="version-update-badge" class="update-flag" hidden></span></button>
-      <button id="config-btn" type="button" class="chip" hidden>Config &amp; health</button>
+      <button id="config-btn" type="button" class="chip" hidden data-i18n="config_health">Config &amp; health</button>
       <select id="strategy-select" aria-label="Routing strategy" title="Routing strategy" hidden>
         <option value="smart">Smart routing</option>
         <option value="max_quota">Most quota first</option>
       </select>
+      <button id="lang-btn" type="button" class="chip" title="Switch language">中文</button>
       <div id="theme-switcher" class="theme-switcher" role="group" aria-label="Theme">
         <button type="button" class="theme-btn" data-theme-value="system" title="Follow the system theme" aria-pressed="true">Auto</button>
         <button type="button" class="theme-btn" data-theme-value="light" aria-pressed="false">Light</button>
@@ -165,35 +166,59 @@
 
     <section class="section" aria-labelledby="requests-title">
       <div class="section-head">
-        <h2 id="requests-title">Requests</h2>
+        <h2 id="requests-title" data-i18n="req_title">Requests</h2>
         <div class="seg" role="tablist" aria-label="View">
-          <button id="tab-stream-btn" type="button" role="tab" aria-selected="true" class="active">Recent</button>
-          <button id="tab-models-btn" type="button" role="tab" aria-selected="false">By model</button>
+          <button id="tab-stream-btn" type="button" role="tab" aria-selected="true" class="active" data-i18n="tab_recent">Recent</button>
+          <button id="tab-models-btn" type="button" role="tab" aria-selected="false" data-i18n="tab_by_model">By model</button>
         </div>
         <span class="count" id="stream-count-badge">0 requests</span>
         <div class="tools-row">
           <span id="stream-value" class="faint"></span>
-          <div class="seg" id="currency-seg" role="group" aria-label="Currency">
-            <button type="button" data-currency="usd">USD</button>
-            <button type="button" data-currency="cny" title="At ¥7.24 to the dollar">CNY</button>
+          <div class="seg" id="speed-mode-seg" role="group" aria-label="Speed mode" title="Decode excludes TTFT; E2E includes TTFT">
+            <button type="button" data-speed-mode="decode" class="active" data-i18n="speed_decode">Decode</button>
+            <button type="button" data-speed-mode="e2e" data-i18n="speed_e2e">E2E</button>
+          </div>
+          <div class="currency-box">
+            <select data-currency-select aria-label="Currency">
+              <option value="USD">USD ($)</option>
+              <option value="CNY">CNY (¥)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="JPY">JPY (¥)</option>
+              <option value="GBP">GBP (£)</option>
+              <option value="HKD">HKD (HK$)</option>
+              <option value="TWD">TWD (NT$)</option>
+              <option value="KRW">KRW (₩)</option>
+              <option value="CAD">CAD (C$)</option>
+              <option value="AUD">AUD (A$)</option>
+            </select>
+            <button type="button" class="row-btn" data-fx-btn title="Customize FX rate">FX</button>
+          </div>
+          <div class="export-group" aria-label="Export requests">
+            <button type="button" class="row-btn" data-export-stream="csv" title="Export filtered requests as CSV">CSV</button>
+            <button type="button" class="row-btn" data-export-stream="json" title="Export filtered requests as JSON">JSON</button>
+            <button type="button" class="row-btn" data-export-stream="md" title="Export filtered requests as Markdown">MD</button>
           </div>
         </div>
       </div>
       <div class="section-head" id="stream-tools">
-        <div class="filter-pills" id="stream-filters" role="group" aria-label="Show">
-          <button type="button" class="filter-pill active" data-stream-filter="all">All</button>
+        <div class="filter-pills anomaly-pills" id="stream-filters" role="group" aria-label="Show">
+          <button type="button" class="filter-pill active" data-stream-filter="all" data-i18n="filter_all">All</button>
           <button type="button" class="filter-pill" data-stream-filter="success"><i class="dot-sm" style="background:var(--teal)"></i> 200 OK</button>
           <button type="button" class="filter-pill" data-stream-filter="failover"><i class="dot-sm" style="background:var(--amber)"></i> Failover</button>
           <button type="button" class="filter-pill" data-stream-filter="error"><i class="dot-sm" style="background:var(--rose)"></i> Errors</button>
+          <button type="button" class="filter-pill" data-stream-filter="slow_ttft" data-i18n="filter_slow_ttft" title="TTFT >= 5.0s">Slow TTFT ≥5s</button>
+          <button type="button" class="filter-pill" data-stream-filter="cache_miss" data-i18n="filter_cache_miss" title="Prompt >= 1,000 tokens and cache hit < 10%">Cache Miss</button>
+          <button type="button" class="filter-pill" data-stream-filter="high_ctx" data-i18n="filter_high_ctx" title="Prompt >= 200K or >= 80% of model context window">High Context</button>
+          <button type="button" class="filter-pill" data-stream-filter="high_cost" data-i18n="filter_high_cost" title="Estimated API list cost >= $0.25">High Cost ≥$0.25</button>
         </div>
         <div class="search-input-wrap" style="flex:1 1 240px;max-width:340px">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
           <input type="search" id="stream-search" placeholder="Filter by model, account or status…" aria-label="Filter by model, account or status">
         </div>
         <div class="tools-row">
-          <label class="toggle" title="Only show LLM model generation requests, filtering out internal control plane RPCs"><input type="checkbox" id="stream-gen-only" checked> Generations only</label>
-          <button id="pause-btn" type="button" class="btn" aria-pressed="false">Pause</button>
-          <button id="clear-btn" type="button" class="btn">Clear</button>
+          <label class="toggle" title="Only show LLM model generation requests, filtering out internal control plane RPCs"><input type="checkbox" id="stream-gen-only" checked> <span data-i18n="gen_only">Generations only</span></label>
+          <button id="pause-btn" type="button" class="btn" aria-pressed="false" data-i18n="pause">Pause</button>
+          <button id="clear-btn" type="button" class="btn" data-i18n="clear">Clear</button>
         </div>
       </div>
       <div id="stream-table-container" class="table-wrap">
@@ -220,10 +245,10 @@
 
     <section class="section" aria-labelledby="tokens-title">
       <div class="section-head">
-        <h2 id="tokens-title">Token usage</h2>
+        <h2 id="tokens-title" data-i18n="tok_usage_title">Token usage</h2>
         <div class="seg" id="token-view-seg" role="group" aria-label="Breakdown">
-          <button type="button" class="active" data-token-view="accounts">By account</button>
-          <button type="button" data-token-view="models">By model</button>
+          <button type="button" class="active" data-token-view="accounts" data-i18n="by_account">By account</button>
+          <button type="button" data-token-view="models" data-i18n="by_model">By model</button>
         </div>
         <span class="count" id="token-window">—</span>
         <button type="button" class="badge violet" id="heat-filter-pill" hidden title="Click to clear day filter"></button>
@@ -235,14 +260,42 @@
             <button type="button" data-token-range="30d">30 days</button>
             <button type="button" data-token-range="total">All time</button>
           </div>
-          <div class="seg" role="group" aria-label="Currency">
-            <button type="button" data-currency="usd">USD</button>
-            <button type="button" data-currency="cny" title="At ¥7.24 to the dollar">CNY</button>
+          <div class="currency-box">
+            <select data-currency-select aria-label="Currency">
+              <option value="USD">USD ($)</option>
+              <option value="CNY">CNY (¥)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="JPY">JPY (¥)</option>
+              <option value="GBP">GBP (£)</option>
+              <option value="HKD">HKD (HK$)</option>
+              <option value="TWD">TWD (NT$)</option>
+              <option value="KRW">KRW (₩)</option>
+              <option value="CAD">CAD (C$)</option>
+              <option value="AUD">AUD (A$)</option>
+            </select>
+            <button type="button" class="row-btn" data-fx-btn title="Customize FX rate">FX</button>
+          </div>
+          <div class="export-group" aria-label="Export token usage">
+            <button type="button" class="row-btn" data-export-tokens="csv" title="Export current token breakdown as CSV">CSV</button>
+            <button type="button" class="row-btn" data-export-tokens="json" title="Export current token breakdown as JSON">JSON</button>
+            <button type="button" class="row-btn" data-export-tokens="md" title="Export current token breakdown as Markdown">MD</button>
           </div>
         </div>
       </div>
       <div class="legend" id="token-summary">Loading token usage...</div>
       <div class="tokbar" id="token-bar"></div>
+      <div class="roi-bar" id="roi-bar">
+        <span data-i18n="roi_label">Plan ROI Ref</span>
+        <select id="roi-plan-select" aria-label="Subscription plan reference">
+          <option value="off" data-i18n="roi_off">Off</option>
+          <option value="19.99">Google AI Pro ($19.99/mo)</option>
+          <option value="99.99">Google AI Ultra 5x ($99.99/mo)</option>
+          <option value="199.99">Google AI Ultra 20x ($199.99/mo)</option>
+          <option value="custom" data-i18n="roi_custom">Custom…</option>
+        </select>
+        <span id="roi-result" class="num"></span>
+        <span class="faint" id="roi-note" data-i18n="roi_note" style="margin-left:auto">API-equivalent reference ratio, not actual billing.</span>
+      </div>
       <div class="analytics-grid" id="analytics-grid">
         <div class="chart-card" id="trend-card">
           <div class="chart-card-head">
@@ -318,176 +371,82 @@
     let tokenViewMode = 'accounts';
     try { if (localStorage.getItem('agy_token_view') === 'models') tokenViewMode = 'models'; } catch (_) {}
 
-    function contextLimitFor(model) {
-      const m = String(model || '').toLowerCase();
-      if (!m) return null;
-      if (m.includes('claude')) return 200000;
-      if (m.includes('gpt-')) return 128000;
-      if (m.includes('gemini')) return 1000000;
-      return null;
-    }
-
-    // USD per 1M tokens. Google Gemini from https://aistudio.google.com/docs/pricing, Anthropic Claude from
-    // https://claude.com/pricing, and gpt-oss-120b from Google Cloud Vertex AI MaaS PayGo (checked 2026-11-25).
-    // Thinking bills as output; `cache` is the cache-read rate. `until` is the first day a rate stops applying;
-    // `long` is the rate for prompts over 200K tokens.
-    // shortcut: hand-copied list prices; update this table when providers change them.
-    const MODEL_PRICES = {
-      // Gemini 4 Series (Frontier)
-      'gemini-4-carbon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
-      'gemini-4-argon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
-      'gemini-4-neon': [{ in: 3, out: 15, cache: 0.15 }],
-      'gemini-4-hydrogen': [{ in: 1.5, out: 7.5, cache: 0.075 }],
-      'gemini-carbon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
-      'gemini-argon': [{ until: '2026-12-01', in: 2, out: 10, cache: 0.1 }, { in: 4, out: 20, cache: 0.2 }],
-      'gemini-neon': [{ in: 3, out: 15, cache: 0.15 }],
-      'gemini-hydrogen': [{ in: 1.5, out: 7.5, cache: 0.075 }],
-
-      // Gemini 3.x Series
-      'gemini-3.8-flash': [{ until: '2027-01-01', in: 0.75, out: 3.75, cache: 0.075 }, { in: 1.5, out: 7.5, cache: 0.15 }],
-      'gemini-3.6-flash': [{ until: '2027-01-01', in: 0.75, out: 3.75, cache: 0.075 }, { in: 1.5, out: 7.5, cache: 0.15 }],
-      'gemini-3.5-flash-lite': [{ in: 0.3, out: 2.5, cache: 0.03 }],
-      'gemini-3.5-flash': [{ in: 0.5, out: 3, cache: 0.05 }],
-      'gemini-3.1-flash-lite': [{ in: 0.25, out: 1.5, cache: 0.025 }],
-      'gemini-3.1-flash-image': [{ in: 0.5, out: 3, cache: 0.05 }], // Text/multimodal rate; image output is $60/1M
-      'gemini-3.1-flash': [{ in: 0.5, out: 3, cache: 0.05 }],
-      'gemini-3.1-pro': [{ in: 2, out: 12, cache: 0.2, long: { in: 4, out: 18, cache: 0.4 } }],
-      'gemini-3-flash': [{ in: 0.5, out: 3, cache: 0.05 }],
-      'gemini-3-pro': [{ in: 2, out: 12, cache: 0.2, long: { in: 4, out: 18, cache: 0.4 } }],
-
-      // Gemini 2.5 Series
-      'gemini-2.5-pro': [{ in: 1.25, out: 10, cache: 0.125, long: { in: 2.5, out: 15, cache: 0.25 } }],
-      'gemini-2.5-flash': [{ in: 0.3, out: 2.5, cache: 0.03 }],
-      'gemini-2.5-flash-lite': [{ in: 0.1, out: 0.4, cache: 0.01 }],
-
-      // Gemini 2.0 Series
-      'gemini-2.0-flash-lite': [{ in: 0.075, out: 0.3, cache: 0.01875 }],
-      'gemini-2.0-flash-thinking': [{ in: 0.1, out: 0.4, cache: 0.025 }],
-      'gemini-2.0-flash': [{ in: 0.1, out: 0.4, cache: 0.025 }],
-      'gemini-2.0-pro': [{ in: 1.25, out: 5, cache: 0.125 }],
-      'gemini-2.0': [{ in: 0.1, out: 0.4, cache: 0.025 }],
-
-      // Gemini 1.5 Series
-      'gemini-1.5-flash-8b': [{ in: 0.0375, out: 0.15, cache: 0.009375, long: { in: 0.075, out: 0.3, cache: 0.01875 } }],
-      'gemini-1.5-flash': [{ in: 0.075, out: 0.3, cache: 0.01875, long: { in: 0.15, out: 0.6, cache: 0.0375 } }],
-      'gemini-1.5-pro': [{ in: 1.25, out: 5, cache: 0.3125, long: { in: 2.5, out: 10, cache: 0.625 } }],
-
-      // Gemini 1.0 & Generic Aliases
-      'gemini-1.0-pro': [{ in: 0.5, out: 1.5, cache: 0.125 }],
-      'gemini-flash-lite': [{ in: 0.1, out: 0.4, cache: 0.01 }],
-      'gemini-flash': [{ in: 0.3, out: 2.5, cache: 0.03 }],
-      'gemini-pro': [{ in: 1.25, out: 5, cache: 0.125 }],
-      'text-embedding-004': [{ in: 0.04, out: 0, cache: 0.01 }],
-      'gemini-embedding': [{ in: 0.04, out: 0, cache: 0.01 }],
-
-      // Anthropic Claude 5.x Series
-      'claude-fable-5-2': [{ in: 8, out: 40, cache: 0.2 }],
-      'claude-opus-5-5': [{ in: 4, out: 20, cache: 0.2 }],
-      'claude-sonnet-5-5': [{ in: 2, out: 10, cache: 0.1 }],
-      'claude-haiku-5-5': [{ in: 0.1, out: 0.5, cache: 0.01, long: { in: 0.5, out: 2.5, cache: 0.05 } }], // Anthropic steps up at >100K; dashboard tracks >200K
-
-      // Anthropic Claude 4.x Series
-      'claude-opus-4-6': [{ in: 5, out: 25, cache: 0.5, long: { in: 10, out: 37.5, cache: 1 } }],
-      'claude-sonnet-4-6': [{ in: 3, out: 15, cache: 0.3 }],
-      'claude-opus-4-5': [{ in: 5, out: 25, cache: 0.5 }],
-      'claude-sonnet-4-5': [{ in: 3, out: 15, cache: 0.3, long: { in: 6, out: 22.5, cache: 0.6 } }],
-      'claude-haiku-4-5': [{ in: 1, out: 5, cache: 0.1 }],
-      'claude-opus-4-1': [{ in: 15, out: 75, cache: 1.5 }],
-      'claude-opus-4': [{ in: 15, out: 75, cache: 1.5 }],
-      'claude-sonnet-4': [{ in: 3, out: 15, cache: 0.3, long: { in: 6, out: 22.5, cache: 0.6 } }],
-
-      // Anthropic Claude 3.x Series
-      'claude-3-7-sonnet': [{ in: 3, out: 15, cache: 0.3 }],
-      'claude-3-5-sonnet': [{ in: 3, out: 15, cache: 0.3 }],
-      'claude-3-5-haiku': [{ in: 0.8, out: 4, cache: 0.08 }],
-      'claude-3-opus': [{ in: 15, out: 75, cache: 1.5 }],
-      'claude-3-sonnet': [{ in: 3, out: 15, cache: 0.3 }],
-      'claude-3-haiku': [{ in: 0.25, out: 1.25, cache: 0.03 }],
-
-      // OpenAI / Partner MaaS
-      'gpt-oss-120b': [{ in: 0.09, out: 0.36, cache: 0.09 }], // Vertex AI PayGo (no cache discount)
-    };
-    // Longest table key that prefixes the model ("gemini-3.8-flash-high" -> "gemini-3.8-flash"); null if unknown.
-    function priceFor(model, timestamp, promptTokens) {
-      let m = String(model || '').toLowerCase();
-      if (m.startsWith('models/')) m = m.slice(7);
-      const key = Object.keys(MODEL_PRICES).filter((k) => m.startsWith(k)).sort((a, b) => b.length - a.length)[0];
-      if (!key) return null;
-      const at = new Date(timestamp || Date.now());
-      const day = (isNaN(at) ? new Date() : at).toISOString().slice(0, 10);
-      const rate = MODEL_PRICES[key].find((r) => !r.until || day < r.until);
-      return promptTokens > 200000 && rate.long ? rate.long : rate;
-    }
-    // Cost of one request at list price, and what the cached part of its prompt saved; null if the model is unknown.
-    function costOf(ev) {
-      const prompt = Number(ev.tokens) || 0;
-      const cached = Math.min(Number(ev.cached_tokens) || 0, prompt);
-      const rate = priceFor(ev.model, ev.timestamp, prompt);
-      if (!rate) return null;
-      return {
-        rate,
-        cost: ((prompt - cached) * rate.in + cached * rate.cache + outputTokens(ev) * rate.out) / 1e6,
-        saved: (cached * (rate.in - rate.cache)) / 1e6,
-      };
-    }
-    // Prices token usage row by row: each row is one account's use of one model on one UTC day.
-    function priceUsage(data) {
-      const accounts = new Map();
-      const unknown = new Set();
-      const total = { cost: 0, saved: 0 };
-      let pricedTokens = 0;
-      let trackedTokens = 0;
-      for (const r of data.by_model || []) {
-        const tokens = Number(r.total_tokens) || 0;
-        trackedTokens += tokens;
-        const prompt = Number(r.prompt_tokens) || 0;
-        const rate = priceFor(r.model, r.day, r.long_context ? Infinity : 0);
-        if (!rate) {
-          if (tokens > 0) unknown.add(r.model || '(no model)');
-          continue;
-        }
-        const cached = Math.min(Number(r.cached_tokens) || 0, prompt);
-        const out = (Number(r.output_tokens) || 0) + (Number(r.thinking_tokens) || 0);
-        const cost = ((prompt - cached) * rate.in + cached * rate.cache + out * rate.out) / 1e6;
-        const saved = (cached * (rate.in - rate.cache)) / 1e6;
-        const a = accounts.get(r.account_id) || { cost: 0, saved: 0 };
-        a.cost += cost;
-        a.saved += saved;
-        accounts.set(r.account_id, a);
-        total.cost += cost;
-        total.saved += saved;
-        pricedTokens += tokens;
-      }
-      const all = Number((data.summary || {}).total_tokens) || 0;
-      return { accounts, total, unknown, untracked: Math.max(0, all - trackedTokens), unpricedKnown: trackedTokens - pricedTokens };
-    }
-
-    const CNY_PER_USD = 7.24;
-    let currency = 'usd';
-    try { if (localStorage.getItem('agy_currency') === 'cny') currency = 'cny'; } catch (_) {}
-    function fmtMoney(usd) {
-      const v = currency === 'cny' ? usd * CNY_PER_USD : usd;
-      return (currency === 'cny' ? '¥' : '$') + v.toFixed(v > 0 && v < 0.01 ? 4 : 2);
-    }
-    function syncCurrencyUI() {
-      document.querySelectorAll('button[data-currency]').forEach((b) => {
-        const on = b.dataset.currency === currency;
+    // Pricing, currency & speed helpers live in shared app.js.
+    function syncSpeedModeUI() {
+      document.querySelectorAll('#speed-mode-seg button[data-speed-mode]').forEach((b) => {
+        const on = b.dataset.speedMode === speedMode;
         b.classList.toggle('active', on);
-        b.setAttribute('aria-pressed', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     }
-    document.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-currency]');
-      if (!btn) return;
-      currency = btn.dataset.currency;
-      try { localStorage.setItem('agy_currency', currency); } catch (_) {}
-      syncCurrencyUI();
-      renderStreamValue();
-      if (lastTokenData) renderTokens(effectiveTokenData(lastTokenData));
+    syncSpeedModeUI();
+    $('speed-mode-seg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-speed-mode]');
+      if (!btn || btn.dataset.speedMode === speedMode) return;
+      speedMode = btn.dataset.speedMode;
+      try { localStorage.setItem('agy_speed_mode', speedMode); } catch (_) {}
+      syncSpeedModeUI();
+      renderPulse();
+      renderRequests();
       const dlg = $('request-detail-dialog');
       if (dlg.open && dlg._ev) openRequestDetail(dlg._ev);
     });
+
+    document.addEventListener('change', (e) => {
+      const sel = e.target.closest('select[data-currency-select]');
+      if (!sel) return;
+      setCurrency(sel.value);
+    });
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('button[data-fx-btn]')) promptCustomFx();
+    });
     syncCurrencyUI();
+
+    // Plan ROI reference state (optional monthly USD fee).
+    let roiPlan = 'off';
+    let roiCustomUsd = 20;
+    try { roiPlan = localStorage.getItem('agy_roi_plan') || 'off'; } catch (_) {}
+    try { const v = Number(localStorage.getItem('agy_roi_custom_usd')); if (Number.isFinite(v) && v > 0) roiCustomUsd = v; } catch (_) {}
+    const roiSelect = $('roi-plan-select');
+    if (roiSelect) {
+      roiSelect.value = ['off', '19.99', '99.99', '199.99', 'custom'].includes(roiPlan) ? roiPlan : 'off';
+      roiSelect.addEventListener('change', () => {
+        if (roiSelect.value === 'custom') {
+          const val = prompt('Monthly subscription fee in USD (for API-equivalent reference ratio):', String(roiCustomUsd));
+          const num = Number(val);
+          if (val !== null && Number.isFinite(num) && num > 0) {
+            roiCustomUsd = num;
+            roiPlan = 'custom';
+            try { localStorage.setItem('agy_roi_custom_usd', String(roiCustomUsd)); } catch (_) {}
+          } else {
+            roiSelect.value = roiPlan;
+            return;
+          }
+        } else {
+          roiPlan = roiSelect.value;
+        }
+        try { localStorage.setItem('agy_roi_plan', roiPlan); } catch (_) {}
+        if (lastTokenData) renderTokens(effectiveTokenData(lastTokenData));
+      });
+    }
+    function renderRoiRef(costUsd, range, isSingleDay) {
+      const el = $('roi-result');
+      if (!el) return;
+      const monthlyUsd = roiPlan === 'off' ? 0 : (roiPlan === 'custom' ? roiCustomUsd : Number(roiPlan));
+      if (!monthlyUsd || monthlyUsd <= 0) {
+        el.innerHTML = '';
+        return;
+      }
+      const periodDays = isSingleDay ? 1 : (range === '1h' ? (1 / 24) : range === '24h' ? 1 : range === '7d' ? 7 : range === '30d' ? 30 : null);
+      const ratio = costUsd / monthlyUsd;
+      if (periodDays && periodDays < 30) {
+        const annualizedMonthly = (costUsd / periodDays) * 30;
+        const paceRatio = annualizedMonthly / monthlyUsd;
+        el.innerHTML = `<span class="roi-val">${ratio.toFixed(2)}x</span> of ${fmtMoney(monthlyUsd)}/mo (pace ~<span class="roi-val">${paceRatio.toFixed(1)}x</span>/mo)`;
+      } else {
+        el.innerHTML = `<span class="roi-val">${ratio.toFixed(2)}x</span> of ${fmtMoney(monthlyUsd)}/mo`;
+      }
+    }
 
     function renderStreamValue() {
       let cost = 0;
@@ -511,6 +470,22 @@
       if (streamFilter === 'success' && ev.status >= 400) return false;
       if (streamFilter === 'failover' && !ev.failover) return false;
       if (streamFilter === 'error' && ev.status < 400) return false;
+      if (streamFilter === 'slow_ttft' && (Number(ev.ttfb_ms) || 0) < 5000) return false;
+      if (streamFilter === 'cache_miss') {
+        const p = Number(ev.tokens) || 0;
+        const ct = cacheTier(p, ev.cached_tokens);
+        if (p < 1000 || ct.tier !== 'cold') return false;
+      }
+      if (streamFilter === 'high_ctx') {
+        const p = Number(ev.tokens) || 0;
+        const lim = contextLimitFor(ev.model);
+        const highPct = lim && p > 0 && (p * 100) / lim >= 80;
+        if (p < 200000 && !highPct) return false;
+      }
+      if (streamFilter === 'high_cost') {
+        const c = costOf(ev);
+        if (!c || c.cost < 0.25) return false;
+      }
       const q = streamSearch.toLowerCase();
       return !q || [ev.model, ev.account, ev.status].some((v) => String(v ?? '').toLowerCase().includes(q));
     }
@@ -537,21 +512,30 @@
         const ctxPct = ctxMax && prompt > 0 ? Math.min(100, (prompt * 100) / ctxMax) : null;
         const ctxCls = ctxPct === null ? '' : (ctxPct >= 95 ? 'bad' : (ctxPct >= 80 ? 'low' : ''));
         const longTag = prompt > 200000 ? '<span class="tag long" title="Prompts over 200K bill at long-context rates">&gt;200K</span>' : '';
+        const ct = cacheTier(prompt, ev.cached_tokens);
+        const cacheTag = ct.tier !== 'unknown'
+          ? `<span class="tag cache-${ct.tier}" title="Provider-measured prompt cache reuse: ${ct.pct.toFixed(1)}%">${ct.label} ${ct.pct.toFixed(0)}%</span>` : '';
         const ctxHtml = ctxPct === null
-          ? `${prompt.toLocaleString()}${longTag}`
-          : `<div class="ctx-cell"><div class="ctx-line"><span class="num">${prompt.toLocaleString()}</span><span class="num faint">${ctxPct.toFixed(0)}%</span>${longTag}</div><div class="ctx-bar ${ctxCls}" title="${fmtTokens(prompt)} / ${fmtTokens(ctxMax)} (${ctxPct.toFixed(1)}%)"><i style="width:${ctxPct.toFixed(1)}%"></i></div></div>`;
+          ? `${prompt.toLocaleString()}${longTag}${cacheTag}`
+          : `<div class="ctx-cell"><div class="ctx-line"><span class="num">${prompt.toLocaleString()}</span><span class="num faint">${ctxPct.toFixed(0)}%</span>${longTag}${cacheTag}</div><div class="ctx-bar ${ctxCls}" title="${fmtTokens(prompt)} / ${fmtTokens(ctxMax)} (${ctxPct.toFixed(1)}%)"><i style="width:${ctxPct.toFixed(1)}%"></i></div></div>`;
         // Failed attempts carry the failing account; only the final success "comes from" from_account.
         const foTip = (ev.status >= 400
           ? ['Failed, retried on the next account', ev.reason || '']
           : [ev.from_account ? `From ${ev.from_account}` : '', ev.reason || '']).filter(Boolean).join(' · ');
         const reasonTag = (!ev.failover && ev.status >= 400 && ev.reason)
           ? ` <span class="faint" style="font-size:11px">${escapeHtml(ev.reason)}</span>` : '';
+        const sp = measureSpeed(ev, speedMode);
+        const speedSub = sp.status === 'ok'
+          ? ` <span class="faint" style="font-size:11px">${Math.round(sp.value)} t/s</span>`
+          : (sp.status === 'short' ? ` <span class="faint" style="font-size:10.5px" title="Short sample (&lt;16 out tokens or &lt;300ms)">${escapeHtml(t('short_sample'))}</span>` : '');
+        const dt = ev.timestamp ? new Date(ev.timestamp) : null;
+        const datePart = dt && !isNaN(dt.getTime()) ? dt.toISOString().slice(0, 10) : '';
         return `
         <tr class="clickable" data-idx="${i}" tabindex="0" title="Show request details">
-          <td class="num faint">${formatTime(ev.timestamp)}</td>
+          <td class="num faint"><span class="time-stack"><span class="time-date">${escapeHtml(datePart)}</span><span>${formatTime(ev.timestamp)}</span></span></td>
           <td class="num">${escapeHtml(ev.model || '—')}</td>
           <td><div class="identity-cell" style="align-items:center;gap:7px"><span class="avatar" style="width:20px;height:20px;font-size:9.5px;margin:0;border-radius:5px" aria-hidden="true">${escapeHtml(accountInitials(ev.account))}</span><span>${escapeHtml(ev.account)}</span></div></td>
-          <td class="num">${fmtMs(ev.ttfb_ms)} / ${fmtMs(ev.total_ms)}</td>
+          <td class="num">${fmtMs(ev.ttfb_ms)} / ${fmtMs(ev.total_ms)}${speedSub}</td>
           <td class="num">${ctxHtml}</td>
           <td><span class="status ${statusClass(ev.status)}">${escapeHtml(ev.status)}</span>${ev.failover ? `<span class="tag failover" title="${escapeHtml(foTip)}">failover</span>` : ''}${reasonTag}</td>
         </tr>`;
@@ -568,25 +552,24 @@
       const map = new Map();
       for (const ev of events) {
         const m = ev.model || 'unknown';
-        if (!map.has(m)) map.set(m, { model: m, reqs: 0, succ: 0, ttfbSum: 0, totalMsSum: 0, tokSum: 0, speedSum: 0, speedCount: 0 });
+        if (!map.has(m)) map.set(m, { model: m, reqs: 0, succ: 0, ttfbSum: 0, totalMsSum: 0, tokSum: 0, evs: [] });
         const s = map.get(m);
         s.reqs += 1;
         if (ev.status < 400) s.succ += 1;
         s.ttfbSum += ev.ttfb_ms || 0;
         s.totalMsSum += ev.total_ms || 0;
         s.tokSum += outputTokens(ev);
-        const speed = outputSpeed(ev);
-        if (speed > 0) {
-          s.speedSum += speed;
-          s.speedCount += 1;
-        }
+        s.evs.push(ev);
       }
       tbody.innerHTML = [...map.values()].sort((a, b) => b.reqs - a.reqs).map((s) => {
-        const avgSpeed = s.speedCount > 0 ? Math.round(s.speedSum / s.speedCount) : 0;
+        const ws = weightedSpeedStats(s.evs, speedMode);
+        const speedCell = ws.speed !== null
+          ? `${Math.round(ws.speed)} tok/s <span class="faint" style="font-size:10.5px">(${ws.validCount}/${s.reqs})</span>`
+          : (ws.shortCount > 0 ? `<span class="faint">${escapeHtml(t('short_sample'))} (${ws.shortCount})</span>` : '—');
         return `<tr>
           <td class="num">${escapeHtml(s.model)}</td>
           <td class="num">${s.reqs}</td>
-          <td class="num tok-speed">${avgSpeed > 0 ? `${avgSpeed} tok/s` : '—'}</td>
+          <td class="num tok-speed" title="${speedMode === 'decode' ? 'Weighted Decode speed (excl. TTFT)' : 'Weighted E2E speed'}">${speedCell}</td>
           <td class="num">${fmtMs(s.ttfbSum / s.reqs)}</td>
           <td class="num">${fmtMs(s.totalMsSum / s.reqs)}</td>
           <td class="num">${s.tokSum.toLocaleString()}</td>
@@ -613,17 +596,20 @@
       $('audit-time').textContent = formatTime(ev.timestamp);
       $('audit-ttft').textContent = fmtMs(ev.ttfb_ms);
       $('audit-total').textContent = fmtMs(ev.total_ms);
-      const speed = Math.round(outputSpeed(ev));
-      $('audit-speed').textContent = speed > 0 ? `${speed} tok/s` : '—';
+      const dec = measureSpeed(ev, 'decode');
+      const e2e = measureSpeed(ev, 'e2e');
+      const fmtSp = (m) => m.status === 'ok' ? `${Math.round(m.value)} tok/s` : (m.status === 'short' ? t('short_sample') : '—');
+      $('audit-speed').textContent = `Decode ${fmtSp(dec)} · E2E ${fmtSp(e2e)}`;
       // Cached is a part of prompt: the bar shows uncached prompt + cached + output + thinking = total.
       const prompt = Number(ev.tokens) || 0;
       const cached = Math.min(Number(ev.cached_tokens) || 0, prompt);
       const output = Number(ev.output_tokens) || 0;
       const thinking = Number(ev.thinking_tokens) || 0;
       const total = prompt + output + thinking;
+      const ct = cacheTier(prompt, cached);
       $('audit-prompt-tokens').textContent = prompt.toLocaleString();
-      $('audit-cache-rate').textContent = prompt > 0
-        ? `${cached.toLocaleString()} (${((cached / prompt) * 100).toFixed(1)}%)` : '—';
+      $('audit-cache-rate').textContent = ct.tier !== 'unknown'
+        ? `${cached.toLocaleString()} (${ct.pct.toFixed(1)}% · ${ct.label})` : '—';
       $('audit-total-tokens').textContent = total.toLocaleString();
       $('audit-output-tokens').textContent = output.toLocaleString();
       $('audit-thinking-tokens').textContent = thinking.toLocaleString();
@@ -1177,6 +1163,7 @@
       ];
       $('token-bar').innerHTML = total <= 0 ? '' : segments.filter(([, v]) => v > 0)
         .map(([cls, v]) => `<span class="${cls}" style="width:${((v * 100) / total).toFixed(2)}%" title="${fmtTokens(v)}"></span>`).join('');
+      renderRoiRef(priced.total.cost, data.range || tokenRange, data.day !== undefined);
       const tbody = $('token-usage-body');
       const thead = $('token-usage-head');
       const rows = data.accounts || [];
@@ -1352,10 +1339,190 @@
       $('metric-rss').textContent = (rssMb || 0).toFixed(1);
     }
 
+    // Safe CSV / JSON / Markdown export for filtered requests & token usage (empty selection exports empty).
+    function exportStream(fmt) {
+      const rows = streamShown.slice();
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const name = `agy-pool-requests-${stamp}.${fmt}`;
+      if (fmt === 'json') {
+        const payload = {
+          exported_at: new Date().toISOString(),
+          filter: streamFilter,
+          generations_only: streamGenOnly,
+          currency,
+          fx_rate: fxRateFor(currency),
+          speed_mode: speedMode,
+          count: rows.length,
+          requests: rows.map((ev) => {
+            const c = costOf(ev);
+            const dec = measureSpeed(ev, 'decode');
+            const e2e = measureSpeed(ev, 'e2e');
+            const ct = cacheTier(ev.tokens, ev.cached_tokens);
+            return {
+              timestamp: ev.timestamp,
+              model: ev.model || null,
+              account: ev.account || null,
+              status: ev.status,
+              failover: Boolean(ev.failover),
+              ttfb_ms: ev.ttfb_ms,
+              total_ms: ev.total_ms,
+              decode_tok_s: dec.status === 'ok' ? Number(dec.value.toFixed(2)) : null,
+              e2e_tok_s: e2e.status === 'ok' ? Number(e2e.value.toFixed(2)) : null,
+              prompt_tokens: Number(ev.tokens) || 0,
+              cached_tokens: Number(ev.cached_tokens) || 0,
+              cache_tier: ct.tier,
+              output_tokens: Number(ev.output_tokens) || 0,
+              thinking_tokens: Number(ev.thinking_tokens) || 0,
+              cost_usd: c ? Number(c.cost.toFixed(6)) : null,
+              cache_saved_usd: c ? Number(c.saved.toFixed(6)) : null,
+            };
+          }),
+        };
+        downloadTextFile(name, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+      } else if (fmt === 'csv') {
+        const header = ['timestamp', 'model', 'account', 'status', 'failover', 'ttfb_ms', 'total_ms', 'decode_tok_s', 'e2e_tok_s', 'prompt_tokens', 'cached_tokens', 'cache_tier', 'output_tokens', 'thinking_tokens', 'cost_usd', 'cache_saved_usd'];
+        const lines = [header.join(',')];
+        for (const ev of rows) {
+          const c = costOf(ev);
+          const dec = measureSpeed(ev, 'decode');
+          const e2e = measureSpeed(ev, 'e2e');
+          const ct = cacheTier(ev.tokens, ev.cached_tokens);
+          lines.push([
+            ev.timestamp, ev.model || '', ev.account || '', ev.status, Boolean(ev.failover),
+            ev.ttfb_ms, ev.total_ms,
+            dec.status === 'ok' ? dec.value.toFixed(2) : '',
+            e2e.status === 'ok' ? e2e.value.toFixed(2) : '',
+            Number(ev.tokens) || 0, Number(ev.cached_tokens) || 0, ct.tier,
+            Number(ev.output_tokens) || 0, Number(ev.thinking_tokens) || 0,
+            c ? c.cost.toFixed(6) : '', c ? c.saved.toFixed(6) : '',
+          ].map(csvSafeCell).join(','));
+        }
+        downloadTextFile(name, lines.join('\n') + '\n', 'text/csv;charset=utf-8');
+      } else {
+        const lines = [
+          `# agy-pool Requests (${streamFilter}, ${rows.length} rows)`,
+          '',
+          `| Time | Model | Account | Status | TTFT / Total | Prompt (Cache) | Cost (${currency}) |`,
+          '| --- | --- | --- | --- | --- | --- | --- |',
+        ];
+        for (const ev of rows) {
+          const c = costOf(ev);
+          const ct = cacheTier(ev.tokens, ev.cached_tokens);
+          lines.push(`| ${mdSafeCell(ev.timestamp)} | ${mdSafeCell(ev.model || '—')} | ${mdSafeCell(ev.account || '—')} | ${mdSafeCell(ev.status)} | ${mdSafeCell(fmtMs(ev.ttfb_ms) + ' / ' + fmtMs(ev.total_ms))} | ${mdSafeCell((Number(ev.tokens) || 0) + (ct.pct !== null ? ' (' + ct.pct.toFixed(0) + '%)' : ''))} | ${mdSafeCell(c ? fmtMoney(c.cost) : '—')} |`);
+        }
+        downloadTextFile(name, lines.join('\n') + '\n', 'text/markdown;charset=utf-8');
+      }
+      showToast(t('exported', { name }));
+    }
+
+    function exportTokens(fmt) {
+      const eff = lastTokenData ? effectiveTokenData(lastTokenData) : { range: tokenRange, summary: {}, accounts: [], by_model: [] };
+      const priced = priceUsage(eff);
+      const stamp = selectedHeatDay || new Date().toISOString().slice(0, 10);
+      const name = `agy-pool-tokens-${tokenViewMode}-${eff.range || tokenRange}-${stamp}.${fmt}`;
+      let rows = [];
+      if (tokenViewMode === 'models') {
+        const mMap = new Map();
+        for (const bm of eff.by_model || []) {
+          const m = bm.model || 'unknown';
+          if (!mMap.has(m)) mMap.set(m, { key: m, reqs: 0, prompt: 0, cached: 0, output: 0, thinking: 0, total: 0, cost_usd: 0, saved_usd: 0, priced: false });
+          const cur = mMap.get(m);
+          const p = Number(bm.prompt_tokens) || 0, ca = Math.min(Number(bm.cached_tokens) || 0, p);
+          const out = Number(bm.output_tokens) || 0, th = Number(bm.thinking_tokens) || 0;
+          cur.reqs += Number(bm.request_count) || 0;
+          cur.prompt += p; cur.cached += ca; cur.output += out; cur.thinking += th;
+          cur.total += Number(bm.total_tokens) || (p + out + th);
+          const rate = priceFor(bm.model, bm.day, bm.long_context ? Infinity : 0);
+          if (rate) {
+            cur.priced = true;
+            cur.cost_usd += ((p - ca) * rate.in + ca * rate.cache + (out + th) * rate.out) / 1e6;
+            cur.saved_usd += (ca * (rate.in - rate.cache)) / 1e6;
+          }
+        }
+        rows = [...mMap.values()].sort((a, b) => b.total - a.total);
+      } else {
+        rows = (eff.accounts || []).map((a) => {
+          const money = priced.accounts.get(a.account_id);
+          return {
+            key: a.name || a.account_id,
+            reqs: Number(a.request_count) || 0,
+            prompt: Number(a.prompt_tokens) || 0,
+            cached: Number(a.cached_tokens) || 0,
+            output: Number(a.output_tokens) || 0,
+            thinking: Number(a.thinking_tokens) || 0,
+            total: Number(a.total_tokens) || 0,
+            cost_usd: money ? money.cost : null,
+            saved_usd: money ? money.saved : null,
+            priced: Boolean(money),
+          };
+        });
+      }
+      if (fmt === 'json') {
+        const payload = {
+          exported_at: new Date().toISOString(),
+          view: tokenViewMode,
+          range: eff.range || tokenRange,
+          selected_day: selectedHeatDay || null,
+          currency,
+          fx_rate: fxRateFor(currency),
+          total_cost_usd: Number(priced.total.cost.toFixed(6)),
+          total_saved_usd: Number(priced.total.saved.toFixed(6)),
+          rows: rows.map((r) => ({
+            ...r,
+            cost_usd: r.priced && r.cost_usd !== null ? Number(r.cost_usd.toFixed(6)) : null,
+            saved_usd: r.priced && r.saved_usd !== null ? Number(r.saved_usd.toFixed(6)) : null,
+          })),
+        };
+        downloadTextFile(name, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+      } else if (fmt === 'csv') {
+        const firstCol = tokenViewMode === 'models' ? 'model' : 'account';
+        const lines = [[firstCol, 'requests', 'prompt_tokens', 'cached_tokens', 'output_tokens', 'thinking_tokens', 'total_tokens', 'cost_usd', 'saved_usd'].join(',')];
+        for (const r of rows) {
+          lines.push([
+            r.key, r.reqs, r.prompt, r.cached, r.output, r.thinking, r.total,
+            r.priced && r.cost_usd !== null ? r.cost_usd.toFixed(6) : '',
+            r.priced && r.saved_usd !== null ? r.saved_usd.toFixed(6) : '',
+          ].map(csvSafeCell).join(','));
+        }
+        downloadTextFile(name, lines.join('\n') + '\n', 'text/csv;charset=utf-8');
+      } else {
+        const firstCol = tokenViewMode === 'models' ? 'Model' : 'Account';
+        const lines = [
+          `# agy-pool Token Usage (${firstCol}, ${selectedHeatDay || eff.range || tokenRange})`,
+          '',
+          `| ${firstCol} | Requests | Prompt | Cached | Output | Thinking | Total | Value (${currency}) | Saved (${currency}) |`,
+          '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+        ];
+        for (const r of rows) {
+          lines.push(`| ${mdSafeCell(r.key)} | ${r.reqs} | ${r.prompt} | ${r.cached} | ${r.output} | ${r.thinking} | ${r.total} | ${mdSafeCell(r.priced && r.cost_usd !== null ? fmtMoney(r.cost_usd) : '—')} | ${mdSafeCell(r.priced && r.saved_usd !== null ? fmtMoney(r.saved_usd) : '—')} |`);
+        }
+        downloadTextFile(name, lines.join('\n') + '\n', 'text/markdown;charset=utf-8');
+      }
+      showToast(t('exported', { name }));
+    }
+
+    document.addEventListener('click', (e) => {
+      const sBtn = e.target.closest('button[data-export-stream]');
+      if (sBtn) { exportStream(sBtn.dataset.exportStream); return; }
+      const tBtn = e.target.closest('button[data-export-tokens]');
+      if (tBtn) { exportTokens(tBtn.dataset.exportTokens); }
+    });
+
     Object.assign(agyPage, {
       start: fetchTokens,
       // Token usage changes slowly (the gateway flushes every 10s), so refetch on every sixth 5s poll.
       poll() { if (++tokenPolls % 6 === 0) fetchTokens(); },
+      currency() {
+        renderStreamValue();
+        if (lastTokenData) renderTokens(effectiveTokenData(lastTokenData));
+        const dlg = $('request-detail-dialog');
+        if (dlg.open && dlg._ev) openRequestDetail(dlg._ev);
+      },
+      lang() {
+        $('pause-btn').textContent = streamPaused ? t('resume') : t('pause');
+        renderRequests();
+        if (lastTokenData) renderTokens(effectiveTokenData(lastTokenData));
+      },
       status(s) {
         showLiveCounts(s.in_flight_requests, s.qps, s.memory_rss_bytes / (1024 * 1024));
         if (s.latency) {
