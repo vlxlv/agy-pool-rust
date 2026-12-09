@@ -437,9 +437,118 @@ pub struct QuotaHistoryPointDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaBurnWindowDto {
+    pub account_id: String,
+    /// Cumulative 5-hour quota fraction burned in the latest observed reset cycle (0.0..=1.0).
+    pub five_hour_burned: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_start_ts: Option<i64>,
+    /// Cumulative weekly quota fraction burned in the latest observed reset cycle (0.0..=1.0).
+    pub weekly_burned: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_start_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuotaHistoryResponse {
     pub hours: u64,
     pub points: Vec<QuotaHistoryPointDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub burn_windows: Vec<QuotaBurnWindowDto>,
+}
+
+fn reset_key(v: Option<&serde_json::Value>) -> String {
+    match v {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Computes cumulative quota fraction burned in the latest observed 5h and 7d reset cycles per account.
+/// Ignores upward jumps (resets or noise) and resets accumulation whenever the reset timestamp changes.
+pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_unix: i64) -> Vec<QuotaBurnWindowDto> {
+    let cutoff = now_unix.saturating_sub(7 * 86_400);
+    let mut by_account: std::collections::BTreeMap<&str, Vec<&crate::quota::QuotaHistoryRecord>> = Default::default();
+    for r in records {
+        if r.ts >= cutoff {
+            by_account.entry(r.account.as_str()).or_default().push(r);
+        }
+    }
+
+    let mut out = Vec::with_capacity(by_account.len());
+    for (account_id, mut recs) in by_account {
+        recs.sort_by_key(|r| r.ts);
+        let mut g5_reset_cur = String::new();
+        let mut g5_prev: Option<f64> = None;
+        let mut g5_burned = 0.0_f64;
+        let mut g5_start: Option<i64> = None;
+
+        let mut gw_reset_cur = String::new();
+        let mut gw_prev: Option<f64> = None;
+        let mut gw_burned = 0.0_f64;
+        let mut gw_start: Option<i64> = None;
+
+        for r in recs {
+            let frac5 = r.g5.clamp(0.0, 1.0);
+            let rk5 = reset_key(r.g5_reset.as_ref());
+            let new_g5_cycle = if !rk5.is_empty() && !g5_reset_cur.is_empty() {
+                rk5 != g5_reset_cur
+            } else if let Some(prev) = g5_prev {
+                // Without reset key, a large upward jump (>5%) indicates a reset.
+                frac5 > prev + 0.05
+            } else {
+                true
+            };
+            if new_g5_cycle {
+                g5_reset_cur = rk5;
+                g5_prev = Some(frac5);
+                g5_burned = (1.0 - frac5).max(0.0);
+                g5_start = Some(r.ts);
+            } else if let Some(prev) = g5_prev {
+                if frac5 < prev {
+                    g5_burned = (g5_burned + (prev - frac5)).clamp(0.0, 1.0);
+                }
+                g5_prev = Some(frac5);
+                if g5_reset_cur.is_empty() && !rk5.is_empty() {
+                    g5_reset_cur = rk5;
+                }
+            }
+
+            let fracw = r.gw.clamp(0.0, 1.0);
+            let rkw = reset_key(r.gw_reset.as_ref());
+            let new_gw_cycle = if !rkw.is_empty() && !gw_reset_cur.is_empty() {
+                rkw != gw_reset_cur
+            } else if let Some(prev) = gw_prev {
+                fracw > prev + 0.05
+            } else {
+                true
+            };
+            if new_gw_cycle {
+                gw_reset_cur = rkw;
+                gw_prev = Some(fracw);
+                gw_burned = (1.0 - fracw).max(0.0);
+                gw_start = Some(r.ts);
+            } else if let Some(prev) = gw_prev {
+                if fracw < prev {
+                    gw_burned = (gw_burned + (prev - fracw)).clamp(0.0, 1.0);
+                }
+                gw_prev = Some(fracw);
+                if gw_reset_cur.is_empty() && !rkw.is_empty() {
+                    gw_reset_cur = rkw;
+                }
+            }
+        }
+
+        out.push(QuotaBurnWindowDto {
+            account_id: account_id.to_string(),
+            five_hour_burned: (g5_burned * 10_000.0).round() / 10_000.0,
+            five_hour_start_ts: g5_start,
+            weekly_burned: (gw_burned * 10_000.0).round() / 10_000.0,
+            weekly_start_ts: gw_start,
+        });
+    }
+    out
 }
 
 pub fn build_quota_history_response(
@@ -449,6 +558,7 @@ pub fn build_quota_history_response(
     now_unix: i64,
 ) -> QuotaHistoryResponse {
     const MAX_POINTS: usize = 400;
+    let burn_windows = compute_burn_windows(records, now_unix);
     let cutoff = now_unix.saturating_sub((hours as i64).saturating_mul(3600));
     let mut points: Vec<QuotaHistoryPointDto> = records
         .iter()
@@ -488,7 +598,11 @@ pub fn build_quota_history_response(
             .collect();
         points.sort_by_key(|p| p.ts);
     }
-    QuotaHistoryResponse { hours, points }
+    QuotaHistoryResponse {
+        hours,
+        points,
+        burn_windows,
+    }
 }
 
 pub fn build_tokens_response(
@@ -1009,5 +1123,47 @@ mod tests {
         let resp = build_accounts_response(&pool, false, true, 0.0);
         let flags: Vec<(String, bool)> = resp.accounts.iter().map(|a| (a.id.clone(), a.is_cli_base)).collect();
         assert_eq!(flags, vec![("acc_1".to_string(), false), ("acc_2".to_string(), true)]);
+    }
+
+    #[test]
+    fn test_compute_burn_windows_tracks_latest_cycle_and_resets() {
+        let now = 1_750_000_000_i64;
+        let records = vec![
+            // Older 5h cycle for acc_1 (should be superseded when g5_reset changes)
+            crate::quota::QuotaHistoryRecord {
+                account: "acc_1".to_string(),
+                g5: 0.60,
+                g5_reset: Some(serde_json::json!(now - 10_000)),
+                gw: 0.90,
+                gw_reset: Some(serde_json::json!(now + 500_000)),
+                ts: now - 15_000,
+            },
+            // New 5h cycle starts at 0.95 (already 5% burned), same weekly cycle drops 0.90 -> 0.85
+            crate::quota::QuotaHistoryRecord {
+                account: "acc_1".to_string(),
+                g5: 0.95,
+                g5_reset: Some(serde_json::json!(now + 10_000)),
+                gw: 0.85,
+                gw_reset: Some(serde_json::json!(now + 500_000)),
+                ts: now - 3_600,
+            },
+            // Further burn in same 5h & weekly cycle: g5 0.95 -> 0.80 (+0.15 = 0.20 total), gw 0.85 -> 0.82 (+0.03 = 0.18 total)
+            crate::quota::QuotaHistoryRecord {
+                account: "acc_1".to_string(),
+                g5: 0.80,
+                g5_reset: Some(serde_json::json!(now + 10_000)),
+                gw: 0.82,
+                gw_reset: Some(serde_json::json!(now + 500_000)),
+                ts: now - 600,
+            },
+        ];
+        let wins = compute_burn_windows(&records, now);
+        assert_eq!(wins.len(), 1);
+        let w = &wins[0];
+        assert_eq!(w.account_id, "acc_1");
+        assert!((w.five_hour_burned - 0.20).abs() < 1e-4, "g5={}", w.five_hour_burned);
+        assert_eq!(w.five_hour_start_ts, Some(now - 3_600));
+        assert!((w.weekly_burned - 0.18).abs() < 1e-4, "gw={}", w.weekly_burned);
+        assert_eq!(w.weekly_start_ts, Some(now - 15_000));
     }
 }
