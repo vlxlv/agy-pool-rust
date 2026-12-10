@@ -1147,27 +1147,25 @@ pub async fn login(opts: LoginOptions) -> Result<crate::storage::Account, Accoun
         let p_url = auth_url.clone();
         let prompt_code_tx = code_tx.clone();
         let prompt_err_tx = err_tx.clone();
-        tokio::spawn(async move {
-            match prompt(&p_url) {
-                Ok(mut val) => {
-                    val = val.trim().to_string();
-                    if val.contains("code=") {
-                        if let Ok(parsed) = url::Url::parse(&val) {
-                            for (k, v) in parsed.query_pairs() {
-                                if k == "code" {
-                                    val = v.into_owned();
-                                    break;
-                                }
+        tokio::task::spawn_blocking(move || match prompt(&p_url) {
+            Ok(mut val) => {
+                val = val.trim().to_string();
+                if val.contains("code=") {
+                    if let Ok(parsed) = url::Url::parse(&val) {
+                        for (k, v) in parsed.query_pairs() {
+                            if k == "code" {
+                                val = v.into_owned();
+                                break;
                             }
                         }
                     }
-                    if !val.is_empty() {
-                        let _ = prompt_code_tx.send(val).await;
-                    }
                 }
-                Err(e) => {
-                    let _ = prompt_err_tx.send(e).await;
+                if !val.is_empty() {
+                    let _ = prompt_code_tx.blocking_send(val);
                 }
+            }
+            Err(e) => {
+                let _ = prompt_err_tx.blocking_send(e);
             }
         });
     }
