@@ -321,6 +321,9 @@ pub fn freshness_rank(acc: &Account, now: f64) -> i32 {
 
 /// RefreshNeeded reports whether the quota snapshot should be refreshed asynchronously.
 pub fn refresh_needed(acc: &Account, now: f64) -> bool {
+    if acc.status == crate::storage::STATUS_DISABLED {
+        return false;
+    }
     freshness(acc, now).class != "fresh"
 }
 
@@ -1072,5 +1075,17 @@ mod tests {
         );
         let got = agy_client_ua("1.4.2");
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn test_refresh_needed_returns_false_for_disabled_account() {
+        let now = 1_750_000_000.0;
+        let disabled = Account {
+            id: "acc_disabled".to_string(),
+            status: crate::storage::STATUS_DISABLED.to_string(),
+            last_quota: None,
+            ..Default::default()
+        };
+        assert!(!refresh_needed(&disabled, now));
     }
 }

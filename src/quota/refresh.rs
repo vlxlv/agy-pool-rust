@@ -498,9 +498,15 @@ fn finalize_and_persist_quota(account: &mut Account, mut quota_data: QuotaState)
     let q_clone = quota_data.clone();
     let cleared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cleared_tx = cleared.clone();
+    let skipped_disabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let skipped_disabled_tx = skipped_disabled.clone();
 
     execute_pool_transaction(move |pool| {
         if let Some(stored) = pool.accounts.iter_mut().find(|a| a.id == id) {
+            if stored.status == crate::storage::STATUS_DISABLED {
+                skipped_disabled_tx.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Ok(());
+            }
             if should_clear_stale_cooldown(stored, &q_clone, now_f) {
                 stored.rate_limited_until = None;
                 cleared_tx.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -510,6 +516,10 @@ fn finalize_and_persist_quota(account: &mut Account, mut quota_data: QuotaState)
         Ok(())
     })
     .map_err(|e| QuotaError::Persistence(format!("failed to persist quota update: {}", e)))?;
+
+    if skipped_disabled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(QuotaError::AccountDisabled);
+    }
 
     if cleared.load(std::sync::atomic::Ordering::SeqCst) {
         account.rate_limited_until = None;
@@ -1047,9 +1057,11 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
                 }
 
                 if found_quota {
-                    super::append_quota_history(&account.id, account.last_quota.as_ref(), Some(&quota_data));
+                    let prev_quota = account.last_quota.clone();
                     probe_and_apply_validation_challenge(&at, &ua, account).await;
-                    return finalize_and_persist_quota(account, quota_data);
+                    let persisted = finalize_and_persist_quota(account, quota_data)?;
+                    super::append_quota_history(&account.id, prev_quota.as_ref(), Some(&persisted));
+                    return Ok(persisted);
                 }
 
                 quota_err = Some("quota response contained no Gemini quota buckets".to_string());
@@ -2564,5 +2576,65 @@ mod tests {
             cleared,
             "background schedule_quota_refresh should persist cleared validation restriction"
         );
+    }
+
+    #[tokio::test]
+    async fn test_schedule_quota_refresh_skips_disabled_account() {
+        let _env = setup_quota_test_dir();
+        let hits = Arc::new(AtomicI32::new(0));
+        let hits_srv = hits.clone();
+        let srv = TestServer::start(move |_req| {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                br#"{}"#.to_vec(),
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let acc = Account {
+            id: "acc_disabled_bg".to_string(),
+            status: crate::storage::STATUS_DISABLED.to_string(),
+            ..Default::default()
+        };
+        assert!(!schedule_quota_refresh(&acc, Some(crate::clock::now_unix())));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn test_finalize_quota_skips_account_disabled_mid_refresh() {
+        let _env = setup_quota_test_dir();
+        let mut acc = Account {
+            id: "acc_disabled_mid".to_string(),
+            status: String::new(),
+            last_quota: None,
+            ..Default::default()
+        };
+        // Persist the account already flipped to disabled (simulating disable while in flight).
+        let mut stored_acc = acc.clone();
+        stored_acc.status = crate::storage::STATUS_DISABLED.to_string();
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(stored_acc);
+        crate::storage::save_pool(&pool).unwrap();
+
+        let incoming = QuotaState {
+            gemini_5h: Some(QuotaWindow {
+                fraction: Some(0.9),
+                reset_time: Some(serde_json::Value::String("2030-01-01T00:00:00Z".to_string())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let res = finalize_and_persist_quota(&mut acc, incoming);
+        assert!(matches!(res, Err(QuotaError::AccountDisabled)));
+
+        let reloaded = crate::storage::load_pool().unwrap().accounts[0].clone();
+        assert_eq!(reloaded.status, crate::storage::STATUS_DISABLED);
+        assert!(reloaded.last_quota.is_none());
     }
 }
