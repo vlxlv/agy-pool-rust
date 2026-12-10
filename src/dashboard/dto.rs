@@ -465,6 +465,14 @@ fn reset_key(v: Option<&serde_json::Value>) -> String {
     }
 }
 
+fn reset_changed(prev_raw: &str, prev_ts: Option<f64>, cur_raw: &str, cur_ts: Option<f64>) -> bool {
+    if let (Some(a), Some(b)) = (prev_ts, cur_ts) {
+        (b - a).abs() > 60.0
+    } else {
+        prev_raw != cur_raw
+    }
+}
+
 /// Computes cumulative quota fraction burned in the latest observed 5h and 7d reset cycles per account.
 /// Ignores upward jumps (resets or noise) and resets accumulation whenever the reset timestamp changes.
 pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_unix: i64) -> Vec<QuotaBurnWindowDto> {
@@ -480,11 +488,13 @@ pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_un
     for (account_id, mut recs) in by_account {
         recs.sort_by_key(|r| r.ts);
         let mut g5_reset_cur = String::new();
+        let mut g5_reset_ts: Option<f64> = None;
         let mut g5_prev: Option<f64> = None;
         let mut g5_burned = 0.0_f64;
         let mut g5_start: Option<i64> = None;
 
         let mut gw_reset_cur = String::new();
+        let mut gw_reset_ts: Option<f64> = None;
         let mut gw_prev: Option<f64> = None;
         let mut gw_burned = 0.0_f64;
         let mut gw_start: Option<i64> = None;
@@ -492,8 +502,9 @@ pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_un
         for r in recs {
             let frac5 = r.g5.clamp(0.0, 1.0);
             let rk5 = reset_key(r.g5_reset.as_ref());
+            let rts5 = r.g5_reset.as_ref().and_then(crate::quota::parse_iso_or_timestamp);
             let new_g5_cycle = if !rk5.is_empty() && !g5_reset_cur.is_empty() {
-                rk5 != g5_reset_cur
+                reset_changed(&g5_reset_cur, g5_reset_ts, &rk5, rts5)
             } else if let Some(prev) = g5_prev {
                 // Without reset key, a large upward jump (>5%) indicates a reset.
                 frac5 > prev + 0.05
@@ -502,6 +513,7 @@ pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_un
             };
             if new_g5_cycle {
                 g5_reset_cur = rk5;
+                g5_reset_ts = rts5;
                 g5_prev = Some(frac5);
                 g5_burned = (1.0 - frac5).max(0.0);
                 g5_start = Some(r.ts);
@@ -512,13 +524,15 @@ pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_un
                 g5_prev = Some(frac5);
                 if g5_reset_cur.is_empty() && !rk5.is_empty() {
                     g5_reset_cur = rk5;
+                    g5_reset_ts = rts5;
                 }
             }
 
             let fracw = r.gw.clamp(0.0, 1.0);
             let rkw = reset_key(r.gw_reset.as_ref());
+            let rtsw = r.gw_reset.as_ref().and_then(crate::quota::parse_iso_or_timestamp);
             let new_gw_cycle = if !rkw.is_empty() && !gw_reset_cur.is_empty() {
-                rkw != gw_reset_cur
+                reset_changed(&gw_reset_cur, gw_reset_ts, &rkw, rtsw)
             } else if let Some(prev) = gw_prev {
                 fracw > prev + 0.05
             } else {
@@ -526,6 +540,7 @@ pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_un
             };
             if new_gw_cycle {
                 gw_reset_cur = rkw;
+                gw_reset_ts = rtsw;
                 gw_prev = Some(fracw);
                 gw_burned = (1.0 - fracw).max(0.0);
                 gw_start = Some(r.ts);
@@ -536,6 +551,7 @@ pub fn compute_burn_windows(records: &[crate::quota::QuotaHistoryRecord], now_un
                 gw_prev = Some(fracw);
                 if gw_reset_cur.is_empty() && !rkw.is_empty() {
                     gw_reset_cur = rkw;
+                    gw_reset_ts = rtsw;
                 }
             }
         }
@@ -1165,5 +1181,45 @@ mod tests {
         assert_eq!(w.five_hour_start_ts, Some(now - 3_600));
         assert!((w.weekly_burned - 0.18).abs() < 1e-4, "gw={}", w.weekly_burned);
         assert_eq!(w.weekly_start_ts, Some(now - 15_000));
+    }
+
+    #[test]
+    fn test_compute_burn_windows_tolerates_reset_time_jitter() {
+        let now = 1_750_000_000_i64;
+        let records = vec![
+            crate::quota::QuotaHistoryRecord {
+                account: "acc_1".to_string(),
+                g5: 0.90,
+                g5_reset: Some(serde_json::json!("2025-06-15T10:00:00Z")),
+                gw: 0.95,
+                gw_reset: Some(serde_json::json!("2025-06-22T10:00:00.000Z")),
+                ts: now - 3_600,
+            },
+            // 2-second jitter & different fractional formatting should NOT split the cycle.
+            crate::quota::QuotaHistoryRecord {
+                account: "acc_1".to_string(),
+                g5: 0.80,
+                g5_reset: Some(serde_json::json!("2025-06-15T10:00:02.500Z")),
+                gw: 0.90,
+                gw_reset: Some(serde_json::json!("2025-06-22T10:00:03Z")),
+                ts: now - 1_800,
+            },
+            // >60s shift on 5h starts a new 5h cycle, while 15s jitter on weekly stays in same cycle.
+            crate::quota::QuotaHistoryRecord {
+                account: "acc_1".to_string(),
+                g5: 0.96,
+                g5_reset: Some(serde_json::json!("2025-06-15T15:00:00Z")),
+                gw: 0.88,
+                gw_reset: Some(serde_json::json!("2025-06-22T10:00:15Z")),
+                ts: now - 600,
+            },
+        ];
+        let wins = compute_burn_windows(&records, now);
+        assert_eq!(wins.len(), 1);
+        let w = &wins[0];
+        assert!((w.five_hour_burned - 0.04).abs() < 1e-4, "g5={}", w.five_hour_burned);
+        assert_eq!(w.five_hour_start_ts, Some(now - 600));
+        assert!((w.weekly_burned - 0.12).abs() < 1e-4, "gw={}", w.weekly_burned);
+        assert_eq!(w.weekly_start_ts, Some(now - 3_600));
     }
 }

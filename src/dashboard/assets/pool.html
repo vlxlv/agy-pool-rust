@@ -459,6 +459,13 @@
       const confEl = $('pool-cap-conf');
       const remEl = $('pool-cap-rem');
       if (!valEl || !confEl || !remEl) return;
+      if (quotaPoolKind === '3p') {
+        valEl.textContent = '—';
+        confEl.textContent = t('est_cap_gemini_only');
+        confEl.className = 'badge';
+        remEl.textContent = '';
+        return;
+      }
       if (!latestTokens7d || latestBurnWindows.size === 0) {
         valEl.textContent = '—';
         confEl.textContent = t('est_cap_none');
@@ -466,18 +473,23 @@
         remEl.textContent = '';
         return;
       }
-      const priced = priceUsage(latestTokens7d);
+      const isGeminiModel = (m) => {
+        const s = String(m || '').toLowerCase().replace(/^models\//, '');
+        return s.startsWith('gemini-') || s.startsWith('text-embedding-');
+      };
+      const allRows = (latestTokens7d && latestTokens7d.by_model) || [];
       let sumCost = 0, sumBurn = 0, matchedAccounts = 0;
       for (const [accId, bw] of latestBurnWindows.entries()) {
-        const money = priced.accounts.get(accId);
-        if (!money || money.cost <= 0) continue;
-        // Prefer weekly burn when paired with 7d spend (fallback to 5h if weekly untouched).
-        const burn = bw.weekly_burned >= 0.01 ? bw.weekly_burned : (bw.five_hour_burned >= 0.01 ? bw.five_hour_burned : 0);
-        if (burn >= 0.01) {
-          sumCost += money.cost;
-          sumBurn += burn;
-          matchedAccounts += 1;
-        }
+        if (!bw || bw.weekly_burned < 0.01) continue;
+        const minDay = bw.weekly_start_ts ? new Date(bw.weekly_start_ts * 1000).toISOString().slice(0, 10) : null;
+        const rows = allRows.filter((r) =>
+          r.account_id === accId && isGeminiModel(r.model) && (!minDay || !r.day || r.day >= minDay)
+        );
+        const cost = priceUsage({ by_model: rows }).total.cost;
+        if (cost <= 0) continue;
+        sumCost += cost;
+        sumBurn += bw.weekly_burned;
+        matchedAccounts += 1;
       }
       const avgBurn = matchedAccounts > 0 ? sumBurn / matchedAccounts : 0;
       const est = estimateQuotaCap(sumCost, sumBurn);
@@ -489,13 +501,15 @@
         return;
       }
       const perAccountCap = est.capUsd;
-      const totalPoolCap = perAccountCap * Math.max(1, accountsData.filter((a) => a.scheduler_state !== 'disabled').length);
+      const eligibleAccounts = accountsData.filter(
+        (a) => a.scheduler_state !== 'disabled' && a.scheduler_state !== 'restricted' && (a.weekly || a.five_hour)
+      ).length;
+      const totalPoolCap = perAccountCap * Math.max(1, eligibleAccounts);
       valEl.textContent = `${fmtMoney(perAccountCap)}/acct · ${fmtMoney(totalPoolCap)} pool`;
       const isCurrent = avgBurn >= 0.05;
       confEl.textContent = isCurrent ? t('est_cap_current') : t('est_cap_prelim');
       confEl.className = isCurrent ? 'badge teal' : 'badge amber';
-      const pool = poolSummary(quotaPoolKind);
-      const remPct = pool.weekly !== null ? pool.weekly : pool.five;
+      const remPct = poolSummary('gemini').weekly;
       remEl.textContent = remPct !== null
         ? `${t('est_cap_rem')}: ~${fmtMoney(totalPoolCap * (remPct / 100))}`
         : '';
@@ -634,14 +648,21 @@
         if (ttlEl) {
           const ttl = cacheTtlState(acc);
           if (ttl.state === 'warm') {
+            ttlEl.style.display = '';
             ttlEl.className = 'ttl-pill warm';
             ttlEl.textContent = `${t('ttl_warm')} ${formatDuration(ttl.remainingSecs)}`;
           } else if (ttl.state === 'warn') {
+            ttlEl.style.display = '';
             ttlEl.className = 'ttl-pill warn';
             ttlEl.textContent = `${t('ttl_warn')} ${formatDuration(ttl.remainingSecs)}`;
           } else if (ttl.state === 'expired') {
+            ttlEl.style.display = '';
             ttlEl.className = 'ttl-pill expired';
             ttlEl.textContent = t('ttl_expired');
+          } else {
+            ttlEl.style.display = 'none';
+            ttlEl.className = 'ttl-pill';
+            ttlEl.textContent = '';
           }
         }
       }

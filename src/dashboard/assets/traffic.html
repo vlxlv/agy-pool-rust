@@ -293,6 +293,7 @@
           <option value="199.99">Google AI Ultra 20x ($199.99/mo)</option>
           <option value="custom" data-i18n="roi_custom">Custom…</option>
         </select>
+        <button type="button" class="row-btn" id="roi-edit-btn" data-i18n="roi_edit" hidden>Edit</button>
         <span id="roi-result" class="num"></span>
         <span class="faint" id="roi-note" data-i18n="roi_note" style="margin-left:auto">API-equivalent reference ratio, not actual billing.</span>
       </div>
@@ -408,26 +409,40 @@
     try { roiPlan = localStorage.getItem('agy_roi_plan') || 'off'; } catch (_) {}
     try { const v = Number(localStorage.getItem('agy_roi_custom_usd')); if (Number.isFinite(v) && v > 0) roiCustomUsd = v; } catch (_) {}
     const roiSelect = $('roi-plan-select');
+    const roiEditBtn = $('roi-edit-btn');
+    const syncRoiEditBtn = () => {
+      if (roiEditBtn) roiEditBtn.hidden = roiPlan !== 'custom';
+    };
+    const promptCustomRoi = () => {
+      const val = prompt('Monthly subscription fee in USD (for API-equivalent reference ratio):', String(roiCustomUsd));
+      const num = Number(val);
+      if (val !== null && Number.isFinite(num) && num > 0) {
+        roiCustomUsd = num;
+        roiPlan = 'custom';
+        try { localStorage.setItem('agy_roi_custom_usd', String(roiCustomUsd)); } catch (_) {}
+        try { localStorage.setItem('agy_roi_plan', roiPlan); } catch (_) {}
+        syncRoiEditBtn();
+        if (lastTokenData) renderTokens(effectiveTokenData(lastTokenData));
+        return true;
+      }
+      return false;
+    };
     if (roiSelect) {
       roiSelect.value = ['off', '19.99', '99.99', '199.99', 'custom'].includes(roiPlan) ? roiPlan : 'off';
+      syncRoiEditBtn();
       roiSelect.addEventListener('change', () => {
         if (roiSelect.value === 'custom') {
-          const val = prompt('Monthly subscription fee in USD (for API-equivalent reference ratio):', String(roiCustomUsd));
-          const num = Number(val);
-          if (val !== null && Number.isFinite(num) && num > 0) {
-            roiCustomUsd = num;
-            roiPlan = 'custom';
-            try { localStorage.setItem('agy_roi_custom_usd', String(roiCustomUsd)); } catch (_) {}
-          } else {
-            roiSelect.value = roiPlan;
-            return;
-          }
-        } else {
-          roiPlan = roiSelect.value;
+          if (!promptCustomRoi()) roiSelect.value = roiPlan;
+          return;
         }
+        roiPlan = roiSelect.value;
         try { localStorage.setItem('agy_roi_plan', roiPlan); } catch (_) {}
+        syncRoiEditBtn();
         if (lastTokenData) renderTokens(effectiveTokenData(lastTokenData));
       });
+    }
+    if (roiEditBtn) {
+      roiEditBtn.addEventListener('click', () => { promptCustomRoi(); });
     }
     function renderRoiRef(costUsd, range, isSingleDay) {
       const el = $('roi-result');

@@ -792,7 +792,7 @@ function csvSafeCell(v) {
   if (v === null || v === undefined) return '';
   let s = String(v).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const trimmed = s.replace(/^[\s]+/, '');
-  if (trimmed && /^[=+\-@\t\r]/.test(trimmed)) {
+  if (trimmed && /^[=+\-@]/.test(trimmed)) {
     s = "'" + s;
   }
   if (/[",\n]/.test(s)) {
@@ -845,6 +845,7 @@ const I18N = {
     est_cap_prelim: 'Preliminary (<5%)',
     est_cap_current: 'Current Cycle',
     est_cap_none: 'Need ≥1% burn',
+    est_cap_gemini_only: 'Gemini only',
     est_cap_rem: 'Est. remaining',
     ttl_warm: 'Cache hot',
     ttl_warn: 'TTL expiring',
@@ -871,6 +872,7 @@ const I18N = {
     roi_label: 'Plan ROI Ref',
     roi_off: 'Off',
     roi_custom: 'Custom…',
+    roi_edit: 'Edit',
     roi_note: 'API-equivalent reference ratio, not actual billing.',
     fx_usd_fixed: 'USD is the base currency (1.0). Switch currency first to set a custom FX rate.',
     fx_prompt: 'Custom FX rate for {code} per 1 USD (current: {rate}; leave blank to reset):',
@@ -904,6 +906,7 @@ const I18N = {
     est_cap_prelim: '初步估算 (<5%)',
     est_cap_current: '当前周期',
     est_cap_none: '需 ≥1% 消耗',
+    est_cap_gemini_only: '仅 Gemini',
     est_cap_rem: '剩余等效',
     ttl_warm: '缓存热窗',
     ttl_warn: '即将过期',
@@ -930,6 +933,7 @@ const I18N = {
     roi_label: '订阅 ROI 参考',
     roi_off: '关闭',
     roi_custom: '自定义…',
+    roi_edit: '修改',
     roi_note: '仅为 API 等效参考倍率，非实际账单。',
     fx_usd_fixed: 'USD 为基准币种 (1.0)，请先切换其他币种再自定义汇率。',
     fx_prompt: '设置 1 USD 对应 {code} 汇率（当前 {rate}，留空恢复默认）：',
@@ -952,7 +956,7 @@ function t(key, params) {
   let str = dict[key] !== undefined ? dict[key] : (I18N.en[key] || key);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
-      str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+      str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
     }
   }
   return str;
