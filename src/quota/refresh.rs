@@ -732,6 +732,45 @@ pub async fn query_available_models(account: &mut Account) -> Result<AvailableMo
     serde_json::from_slice(&body).map_err(QuotaError::Json)
 }
 
+struct FlightGuard {
+    key: String,
+    armed: bool,
+}
+
+impl FlightGuard {
+    fn new(key: String) -> Self {
+        Self { key, armed: true }
+    }
+
+    fn finish(mut self, res: &Result<QuotaState, QuotaError>) {
+        self.armed = false;
+        let flight = {
+            let mut map = FLIGHT_MAP.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&self.key)
+        };
+        if let Some(flight) = flight {
+            let flight_res = match res {
+                Ok(q) => Ok(q.clone()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = flight.sender.send(Some(flight_res));
+        }
+    }
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let flight = {
+                let mut map = FLIGHT_MAP.lock().unwrap_or_else(|e| e.into_inner());
+                map.remove(&self.key)
+            };
+            // Dropping `flight.sender` wakes waiting followers instead of deadlocking them.
+            drop(flight);
+        }
+    }
+}
+
 /// QueryQuota refreshes cached quota for the given account against the Google quota endpoint.
 pub async fn query_quota(account: &mut Account) -> Result<QuotaState, QuotaError> {
     if account.status == crate::storage::STATUS_DISABLED {
@@ -779,21 +818,9 @@ pub async fn query_quota(account: &mut Account) -> Result<QuotaState, QuotaError
         }
     }
 
+    let guard = FlightGuard::new(key);
     let res = query_quota_inner(account).await;
-
-    let flight = {
-        let mut map = FLIGHT_MAP.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&key)
-    };
-
-    if let Some(flight) = flight {
-        let flight_res = match &res {
-            Ok(q) => Ok(q.clone()),
-            Err(e) => Err(e.to_string()),
-        };
-        let _ = flight.sender.send(Some(flight_res));
-    }
-
+    guard.finish(&res);
     res
 }
 
@@ -1080,11 +1107,23 @@ pub fn schedule_quota_refresh(account: &Account, now: Option<f64>) -> bool {
         state.in_flight.insert(key.clone(), true);
     }
 
+    let before = account.clone();
     let mut acc_clone = account.clone();
     let key_clone = key.clone();
 
     tokio::spawn(async move {
         let res = query_quota(&mut acc_clone).await;
+        if let Ok(ref quota) = res
+            && before.status == crate::storage::STATUS_VALIDATION_REQUIRED
+            && acc_clone.status.is_empty()
+        {
+            let quota_clone = quota.clone();
+            let acc_after = acc_clone.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::accounts::persist_cleared_restriction(&before, &acc_after, &quota_clone)
+            })
+            .await;
+        }
 
         let mut state = REFRESH_STATE.lock().unwrap_or_else(|e| e.into_inner());
         state.in_flight.remove(&key_clone);
@@ -2409,5 +2448,121 @@ mod tests {
         let w_list = warnings.lock().unwrap();
         assert_eq!(w_list.len(), 1);
         assert!(w_list[0].contains("SUBSCRIPTION_REQUIRED"));
+    }
+
+    #[tokio::test]
+    async fn test_query_quota_cancelled_leader_releases_flight_and_wakes_followers() {
+        let _env = setup_quota_test_dir();
+        let calls = Arc::new(AtomicI32::new(0));
+        let calls_srv = calls.clone();
+        let srv = TestServer::start(move |req| {
+            if req.path.ends_with("retrieveUserQuotaSummary") {
+                let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                return (
+                    200,
+                    vec![("content-type".to_string(), "application/json".to_string())],
+                    br#"{"groups":[{"buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.85,"resetTime":"2030-01-01T00:00:00Z"}]}]}"#.to_vec(),
+                );
+            }
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                br#"{}"#.to_vec(),
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let mut acc_leader = Account {
+            id: "acc_cancel_flight".to_string(),
+            ..Default::default()
+        };
+        let mut acc_follower = acc_leader.clone();
+
+        let follower_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            query_quota(&mut acc_follower).await
+        });
+
+        let leader_res = tokio::time::timeout(std::time::Duration::from_millis(40), query_quota(&mut acc_leader)).await;
+        assert!(leader_res.is_err(), "expected leader to time out and be cancelled");
+
+        let follower_res = tokio::time::timeout(std::time::Duration::from_secs(2), follower_task)
+            .await
+            .expect("follower must not deadlock after leader cancellation")
+            .expect("follower task panicked");
+        assert!(
+            matches!(follower_res, Err(QuotaError::Upstream(ref msg)) if msg.contains("flight sender dropped")),
+            "expected flight sender dropped error, got {:?}",
+            follower_res
+        );
+
+        let mut acc_next = Account {
+            id: "acc_cancel_flight".to_string(),
+            ..Default::default()
+        };
+        let next_res = tokio::time::timeout(std::time::Duration::from_secs(2), query_quota(&mut acc_next))
+            .await
+            .expect("subsequent query_quota must not deadlock")
+            .expect("subsequent query_quota should succeed");
+        assert_eq!(next_res.remaining_fraction, Some(0.85));
+    }
+
+    #[tokio::test]
+    async fn test_schedule_quota_refresh_persists_cleared_validation_restriction() {
+        let _env = setup_quota_test_dir();
+        let srv = TestServer::start(|req| {
+            if req.path.ends_with("retrieveUserQuotaSummary") {
+                return (
+                    200,
+                    vec![("content-type".to_string(), "application/json".to_string())],
+                    br#"{"groups":[{"buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9,"resetTime":"2030-01-01T00:00:00Z"}]}]}"#.to_vec(),
+                );
+            }
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                br#"{}"#.to_vec(),
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let acc = Account {
+            id: "acc_bg_clear".to_string(),
+            status: crate::storage::STATUS_VALIDATION_REQUIRED.to_string(),
+            validation_url: Some("https://accounts.google.com/verify".to_string()),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(acc.clone());
+        crate::storage::save_pool(&pool).unwrap();
+
+        assert!(schedule_quota_refresh(&acc, Some(crate::clock::now_unix())));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut cleared = false;
+        while std::time::Instant::now() < deadline {
+            let stored = crate::storage::load_pool().unwrap();
+            if let Some(a) = stored.accounts.first()
+                && a.status.is_empty()
+                && a.validation_url.is_none()
+            {
+                cleared = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            cleared,
+            "background schedule_quota_refresh should persist cleared validation restriction"
+        );
     }
 }
