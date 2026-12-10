@@ -729,7 +729,10 @@ pub async fn refresh_all_quotas(timeout: std::time::Duration) {
                 && before.status == crate::storage::STATUS_VALIDATION_REQUIRED
                 && acc_clone.status.is_empty()
             {
-                let _ = crate::accounts::persist_cleared_restriction(&before, &acc_clone, &quota);
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::accounts::persist_cleared_restriction(&before, &acc_clone, &quota)
+                })
+                .await;
             }
         }));
     }
@@ -1852,7 +1855,9 @@ pub async fn login_cmd_with_options(io: &mut Io<'_>, extra_opts: crate::accounts
     let out_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
     // A real terminal must see the auth URL and paste prompt while login waits (headless hosts
     // have no browser); only in-memory test Io keeps the buffer and replays it afterwards.
-    let out_sink: Arc<Mutex<dyn Write + Send>> = if io.stdin_fd.is_some() {
+    let out_sink: Arc<Mutex<dyn Write + Send>> = if let Some(sink) = extra_opts.stdout {
+        sink
+    } else if io.stdin_fd.is_some() {
         Arc::new(Mutex::new(std::io::stdout()))
     } else {
         out_buf.clone()
@@ -2788,6 +2793,72 @@ mod tests {
         assert!(!combined.contains("leak_check@gmail.com"));
         assert!(String::from_utf8_lossy(&out).contains("Successfully authenticated as Account 1"));
         assert!(String::from_utf8_lossy(&out).contains("https://accounts.google.com/o/oauth2/v2/auth?"));
+    }
+
+    #[tokio::test]
+    async fn test_login_headless_paste_prompt_writes_and_flushes_live_sink() {
+        struct TrackingSink {
+            buf: Vec<u8>,
+            flushes: usize,
+        }
+        impl std::io::Write for TrackingSink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let _env = crate::cli::test_support::cli_test_env();
+        let server = setup_mock_oauth_token_server(
+            "headless-code-23",
+            "headless_user@gmail.com",
+            "headless-at",
+            "headless-rt",
+        );
+        crate::cli::set_login_opener(Some(failing_login_opener_generic));
+
+        let live_sink = Arc::new(Mutex::new(TrackingSink {
+            buf: Vec::new(),
+            flushes: 0,
+        }));
+        let sink_trait: Arc<Mutex<dyn std::io::Write + Send>> = live_sink.clone();
+
+        let mut stdin = std::io::Cursor::new(b"headless-code-23\n".to_vec());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = {
+            let mut io = Io {
+                stdin: &mut stdin,
+                stdout: &mut out,
+                stderr: &mut err,
+                stdout_fd: None,
+                stdin_fd: None,
+            };
+            login_cmd_with_options(
+                &mut io,
+                crate::accounts::LoginOptions {
+                    auth_endpoint: None,
+                    token_endpoint: Some(server.url()),
+                    prompt_fn: None,
+                    browser_opener: None,
+                    port_range: Some([18601, 18650]),
+                    timeout: Some(std::time::Duration::from_secs(5)),
+                    stdout: Some(sink_trait),
+                },
+            )
+            .await
+        };
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+        let sink = live_sink.lock().unwrap();
+        let live_text = String::from_utf8_lossy(&sink.buf);
+        assert!(live_text.contains("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(live_text.contains("copy the full URL from the address bar"));
+        assert!(live_text.contains("Paste the authorization code or callback URL:"));
+        assert!(live_text.contains("> "));
+        assert!(sink.flushes >= 1, "expected live stdout sink to be flushed");
     }
 
     #[tokio::test]
