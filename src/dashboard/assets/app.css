@@ -824,6 +824,11 @@ tr.clickable { cursor: pointer; }
   outline-offset: 3px;
   border-radius: 6px;
 }
+.quota-sub-bottleneck {
+  outline: 1px solid color-mix(in srgb, var(--rose) 38%, transparent);
+  outline-offset: 2px;
+  border-radius: 5px;
+}
 .cap-meta {
   display: flex;
   flex-wrap: wrap;

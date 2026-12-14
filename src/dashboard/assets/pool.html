@@ -222,7 +222,7 @@
           </div>
           <div class="seg" id="account-sort-seg" role="group" aria-label="Sort accounts">
             <button type="button" class="active" data-sort="default" data-i18n="sort_default">Default order</button>
-            <button type="button" data-sort="bottleneck" data-i18n="sort_bottleneck" title="Sort by lowest remaining quota across 5h & weekly windows">Bottleneck first</button>
+            <button type="button" data-sort="bottleneck" data-i18n="sort_bottleneck" title="Sort active accounts by quota pace and time-to-reset urgency">Bottleneck first</button>
           </div>
           <div class="account-count-wrap">
             <span class="count" id="accounts-count-badge">0 accounts</span>
@@ -329,6 +329,7 @@
       syncPoolKindUI();
       renderGauge();
       renderHero();
+      renderAccountsTable();
     });
 
     function renderHero() {
@@ -434,14 +435,38 @@
         .map((w) => clampPct(w.remaining_percent));
       return vals.length ? Math.min(...vals) : 101;
     }
-    function bottleneckWindowFor(acc) {
-      const f5 = acc.five_hour ? clampPct(acc.five_hour.remaining_percent) : null;
-      const fw = acc.weekly ? clampPct(acc.weekly.remaining_percent) : null;
-      if (f5 === null && fw === null) return null;
-      if (f5 !== null && fw === null) return f5 < 80 ? '5h' : null;
-      if (fw !== null && f5 === null) return fw < 80 ? 'wk' : null;
-      if (Math.min(f5, fw) >= 80) return null;
-      return f5 <= fw ? '5h' : 'wk';
+    function bottleneckStateTier(acc) {
+      if (acc.scheduler_state === 'disabled') return 2;
+      if (acc.scheduler_state === 'restricted') return 1;
+      return 0;
+    }
+    function bottleneckSortScore(acc) {
+      const gScore = Number.isFinite(Number(acc.bottleneck_score)) ? Number(acc.bottleneck_score) : null;
+      const tpScore = Number.isFinite(Number(acc.bottleneck_3p_score)) ? Number(acc.bottleneck_3p_score) : null;
+      if (quotaPoolKind === '3p') {
+        if (tpScore !== null) return tpScore;
+        return gScore !== null ? 10 + gScore : 100 + minQuotaPct(acc);
+      }
+      if (gScore !== null) return gScore;
+      return tpScore !== null ? 10 + tpScore : 100 + minQuotaPct(acc);
+    }
+    function bottleneckWindowsFor(acc) {
+      if ('bottleneck_window' in acc || 'bottleneck_3p_window' in acc) {
+        return { gemini: acc.bottleneck_window || null, tp: acc.bottleneck_3p_window || null };
+      }
+      const pickLegacy = (w5, ww, tag5, tagw) => {
+        const f5 = w5 ? clampPct(w5.remaining_percent) : null;
+        const fw = ww ? clampPct(ww.remaining_percent) : null;
+        if (f5 === null && fw === null) return null;
+        if (f5 !== null && fw === null) return f5 < 60 ? tag5 : null;
+        if (fw !== null && f5 === null) return fw < 60 ? tagw : null;
+        if (Math.min(f5, fw) >= 60) return null;
+        return f5 <= fw ? tag5 : tagw;
+      };
+      return {
+        gemini: pickLegacy(acc.five_hour, acc.weekly, '5h', 'wk'),
+        tp: pickLegacy(acc.third_party_5h, acc.third_party_weekly, 'tp5h', 'tpwk'),
+      };
     }
     function renderTtlPillHtml(acc, safeId) {
       const ttl = cacheTtlState(acc);
@@ -524,9 +549,10 @@
       return '';
     }
 
-    function quotaCell(win, tpWin, kind, tpKind, safeId, isBottleneck) {
+    function quotaCell(win, tpWin, kind, tpKind, safeId, isGeminiBn, is3pBn) {
       if (!win && !tpWin) return '<span class="faint">No data yet</span>';
-      const bnTag = isBottleneck ? `<span class="tag bottleneck" title="Lower remaining window">${escapeHtml(t('bottleneck_tag'))}</span>` : '';
+      const bnBadge = `<span class="tag bottleneck" title="Pace or headroom bottleneck (factoring time to reset)">${escapeHtml(t('bottleneck_tag'))}</span>`;
+      const bnTag = isGeminiBn ? bnBadge : '';
       let primary = '<span class="faint">No Gemini data</span>';
       if (win) {
         const pct = clampPct(win.remaining_percent);
@@ -538,12 +564,13 @@
       if (tpWin) {
         const tpPct = clampPct(tpWin.remaining_percent);
         const tpReset = tpWin._deadlineMs !== undefined ? formatDuration(secondsUntil(tpWin._deadlineMs)) : '—';
-        secondary = `<div class="quota-sub">
-            <div class="quota-sub-line"><span><span class="quota-pool-tag">3P</span> <span class="num">${tpPct.toFixed(1)}%</span></span><span class="num faint" id="reset-${tpKind}-${safeId}" title="Claude & GPT (3P) window reset">${tpReset}</span></div>
+        const tpBnTag = is3pBn ? bnBadge : '';
+        secondary = `<div class="quota-sub${is3pBn ? ' quota-sub-bottleneck' : ''}">
+            <div class="quota-sub-line"><span><span class="quota-pool-tag">3P</span> <span class="num">${tpPct.toFixed(1)}%</span>${tpBnTag}</span><span class="num faint" id="reset-${tpKind}-${safeId}" title="Claude & GPT (3P) window reset">${tpReset}</span></div>
             <div class="daily-bar sub ${levelClass(tpPct)}"><i style="width:${tpPct}%"></i></div>
           </div>`;
       }
-      return `<div class="quota${isBottleneck ? ' quota-bottleneck' : ''}">${primary}${secondary}</div>`;
+      return `<div class="quota${isGeminiBn ? ' quota-bottleneck' : ''}">${primary}${secondary}</div>`;
     }
 
     function renderAccountsTable() {
@@ -578,10 +605,10 @@
       const canReorder = accountFilter === 'all' && !accountSearch.trim() && accountSort === 'default';
       if (accountSort === 'bottleneck') {
         filtered.sort((a, b) => {
-          const da = a.scheduler_state === 'disabled' ? 1 : 0;
-          const db = b.scheduler_state === 'disabled' ? 1 : 0;
-          if (da !== db) return da - db;
-          return minQuotaPct(a) - minQuotaPct(b);
+          const ta = bottleneckStateTier(a);
+          const tb = bottleneckStateTier(b);
+          if (ta !== tb) return ta - tb;
+          return bottleneckSortScore(a) - bottleneckSortScore(b);
         });
       }
       let html = '';
@@ -589,7 +616,7 @@
         const safeId = sanitizeId(acc.id);
         const id = escapeHtml(acc.id);
         const email = showEmailAllowed && showEmail && acc.email ? acc.email : (acc.email_masked || '—');
-        const bnWin = bottleneckWindowFor(acc);
+        const bn = bottleneckWindowsFor(acc);
         const actions = !controlEnabled ? '' : `<td><div class="row-actions">
             ${acc.storage_status === 'disabled'
               ? `<button class="row-btn" data-act="enable" data-id="${id}">Enable</button>`
@@ -631,8 +658,8 @@
             <span class="acc-email">${escapeHtml(email)}</span>
             ${modelsHtml}</div></div></td>
           <td><span class="badge ${stateBadgeClass(acc.scheduler_state)}">${escapeHtml(acc.scheduler_state)}${coolText}</span>${stateMeta}</td>
-          <td>${quotaCell(acc.five_hour, acc.third_party_5h, '5h', 'tp5h', safeId, bnWin === '5h')}</td>
-          <td>${quotaCell(acc.weekly, acc.third_party_weekly, 'wk', 'tpwk', safeId, bnWin === 'wk')}</td>
+          <td>${quotaCell(acc.five_hour, acc.third_party_5h, '5h', 'tp5h', safeId, bn.gemini === '5h', bn.tp === 'tp5h')}</td>
+          <td>${quotaCell(acc.weekly, acc.third_party_weekly, 'wk', 'tpwk', safeId, bn.gemini === 'wk', bn.tp === 'tpwk')}</td>
           <td class="num hide-narrow">${acc.hits.toLocaleString()}</td>
           <td class="num hide-narrow ${acc.in_flight > 0 ? '' : 'faint'}">${acc.in_flight}</td>
           ${actions}
