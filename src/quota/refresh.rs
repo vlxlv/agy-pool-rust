@@ -533,6 +533,7 @@ async fn fetch_available_models_quota(
     ua: &str,
     account: &mut Account,
     quota_data: &mut QuotaState,
+    summary_had_tp: (bool, bool),
 ) -> Result<(), QuotaError> {
     let models_url = format!("{}/v1internal:fetchAvailableModels", get_backend_url_base());
     let (status, body) = do_http_post(&models_url, token, ua, b"{}", Duration::from_secs(10))
@@ -620,35 +621,89 @@ async fn fetch_available_models_quota(
     rest.sort();
     candidates.extend(rest);
 
+    let mut found_gemini = false;
+    let mut found_tp_5h = summary_had_tp.0;
+    let mut found_tp_weekly = summary_had_tp.1;
+
     for name in candidates {
-        if !name.starts_with("gemini") {
+        let Some(model) = res.models.get(&name) else { continue };
+        let Some(qi) = &model.quota_info else { continue };
+        let Some(f) = remaining_fraction(qi.remaining_fraction.as_ref(), qi.reset_time.as_ref()) else {
             continue;
-        }
-        if let Some(model) = res.models.get(&name)
-            && let Some(qi) = &model.quota_info
-            && let Some(f) = remaining_fraction(qi.remaining_fraction.as_ref(), qi.reset_time.as_ref())
-        {
-            quota_data.gemini_5h = Some(QuotaWindow {
-                fraction: Some(f),
-                reset_time: qi.reset_time.clone(),
-                ..Default::default()
-            });
-            quota_data.gemini_weekly = None;
-            if let Some(ts) = super::parse_iso_or_timestamp(&qi.reset_time)
-                && f == 0.0
-                && (ts - crate::clock::now_unix()) > config::WINDOW_5H_SECS
-            {
-                quota_data.gemini_weekly = Some(QuotaWindow {
+        };
+
+        if name.starts_with("gemini") {
+            if !found_gemini {
+                quota_data.gemini_5h = Some(QuotaWindow {
                     fraction: Some(f),
                     reset_time: qi.reset_time.clone(),
                     ..Default::default()
                 });
+                quota_data.gemini_weekly = None;
+                if let Some(ts) = super::parse_iso_or_timestamp(&qi.reset_time)
+                    && f == 0.0
+                    && (ts - crate::clock::now_unix()) > config::WINDOW_5H_SECS
+                {
+                    quota_data.gemini_weekly = Some(QuotaWindow {
+                        fraction: Some(f),
+                        reset_time: qi.reset_time.clone(),
+                        ..Default::default()
+                    });
+                }
+                found_gemini = true;
             }
-            return Ok(());
+        } else if !found_tp_5h && is_third_party_model(&name, model) {
+            quota_data.third_party_5h = Some(QuotaWindow {
+                fraction: Some(f),
+                reset_time: qi.reset_time.clone(),
+                ..Default::default()
+            });
+            found_tp_5h = true;
+            if !found_tp_weekly
+                && let Some(ts) = super::parse_iso_or_timestamp(&qi.reset_time)
+                && f == 0.0
+                && (ts - crate::clock::now_unix()) > config::WINDOW_5H_SECS
+            {
+                quota_data.third_party_weekly = Some(QuotaWindow {
+                    fraction: Some(f),
+                    reset_time: qi.reset_time.clone(),
+                    ..Default::default()
+                });
+                found_tp_weekly = true;
+            }
         }
     }
 
+    if !found_tp_5h {
+        quota_data.third_party_5h = None;
+    }
+    if !found_tp_weekly {
+        quota_data.third_party_weekly = None;
+    }
+
+    if found_gemini {
+        return Ok(());
+    }
+
     Err(QuotaError::NoQuotaInfo)
+}
+
+fn is_third_party_model(name: &str, entry: &ModelEntry) -> bool {
+    let lower = name.to_lowercase();
+    if lower.starts_with("claude")
+        || lower.starts_with("gpt")
+        || lower.starts_with("openai")
+        || lower.starts_with("anthropic")
+    {
+        return true;
+    }
+    [entry.api_provider.as_deref(), entry.model_provider.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|p| {
+            let lp = p.to_lowercase();
+            lp.contains("anthropic") || lp.contains("openai") || lp.contains("claude") || lp.contains("partner")
+        })
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
@@ -917,6 +972,8 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
 
     let summary_res = do_http_post(&quota_url, &at, &ua, b"{}", Duration::from_secs(10)).await;
     let quota_err: Option<String>;
+    let mut summary_tp_5h: Option<QuotaWindow> = None;
+    let mut summary_tp_weekly: Option<QuotaWindow> = None;
 
     match summary_res {
         Err(e) => {
@@ -1003,6 +1060,8 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
                 let mut found_quota = false;
                 let mut exact_5h = false;
                 let mut exact_weekly = false;
+                let mut exact_3p_5h = false;
+                let mut exact_3p_weekly = false;
 
                 for group in summary.groups {
                     for bucket in group.buckets {
@@ -1040,13 +1099,21 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
                             }
                         } else if bid.contains("3p") || bid.contains("third_party") {
                             if bid.contains("5h") || w == "5h" {
-                                quota_data.third_party_5h = Some(QuotaWindow {
+                                if exact_3p_5h {
+                                    continue;
+                                }
+                                exact_3p_5h = bid == "3p-5h" || bid == "third_party-5h";
+                                summary_tp_5h = Some(QuotaWindow {
                                     fraction: Some(f),
                                     reset_time: bucket.reset_time,
                                     ..Default::default()
                                 });
                             } else if bid.contains("weekly") || w == "weekly" {
-                                quota_data.third_party_weekly = Some(QuotaWindow {
+                                if exact_3p_weekly {
+                                    continue;
+                                }
+                                exact_3p_weekly = bid == "3p-weekly" || bid == "third_party-weekly";
+                                summary_tp_weekly = Some(QuotaWindow {
                                     fraction: Some(f),
                                     reset_time: bucket.reset_time,
                                     ..Default::default()
@@ -1057,6 +1124,9 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
                 }
 
                 if found_quota {
+                    // retrieveUserQuotaSummary is authoritative for 3P availability: drop stale 3P when omitted.
+                    quota_data.third_party_5h = summary_tp_5h;
+                    quota_data.third_party_weekly = summary_tp_weekly;
                     let prev_quota = account.last_quota.clone();
                     probe_and_apply_validation_challenge(&at, &ua, account).await;
                     let persisted = finalize_and_persist_quota(account, quota_data)?;
@@ -1064,6 +1134,12 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
                     return Ok(persisted);
                 }
 
+                if summary_tp_5h.is_some() {
+                    quota_data.third_party_5h = summary_tp_5h.clone();
+                }
+                if summary_tp_weekly.is_some() {
+                    quota_data.third_party_weekly = summary_tp_weekly.clone();
+                }
                 quota_err = Some("quota response contained no Gemini quota buckets".to_string());
                 call_warn_hook(&format!(
                     "account {}: quota summary returned no Gemini buckets for User-Agent \"{}\" (agy too old or missing?); falling back to fetchAvailableModels, Gemini weekly quota is not refreshed",
@@ -1076,7 +1152,14 @@ async fn query_quota_exec(account: &mut Account) -> Result<QuotaState, QuotaErro
     }
 
     // Fallback to fetchAvailableModels
-    let fallback_res = fetch_available_models_quota(&at, &ua, account, &mut quota_data).await;
+    let fallback_res = fetch_available_models_quota(
+        &at,
+        &ua,
+        account,
+        &mut quota_data,
+        (summary_tp_5h.is_some(), summary_tp_weekly.is_some()),
+    )
+    .await;
     if let Err(fallback_err) = fallback_res {
         if let Some(qe) = quota_err {
             return Err(QuotaError::Upstream(format!(
@@ -2636,5 +2719,160 @@ mod tests {
         let reloaded = crate::storage::load_pool().unwrap().accounts[0].clone();
         assert_eq!(reloaded.status, crate::storage::STATUS_DISABLED);
         assert!(reloaded.last_quota.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_query_quota_clears_stale_third_party_when_summary_omits_3p() {
+        let _env = setup_quota_test_dir();
+        let srv = TestServer::start(|req| {
+            if req.path.ends_with("retrieveUserQuotaSummary") {
+                return (
+                    200,
+                    vec![("content-type".to_string(), "application/json".to_string())],
+                    br#"{"groups":[{"buckets":[
+                        {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9,"resetTime":"2030-01-01T05:00:00Z"},
+                        {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.8,"resetTime":"2030-01-07T00:00:00Z"}
+                    ]}]}"#
+                        .to_vec(),
+                );
+            }
+            (200, vec![], br#"{}"#.to_vec())
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let stale_tp = Some(QuotaWindow {
+            fraction: Some(1.0),
+            reset_time: Some(serde_json::Value::String("2030-01-01T05:00:00Z".to_string())),
+            ..Default::default()
+        });
+        let mut acc = Account {
+            id: "acc_drop_3p".to_string(),
+            last_quota: Some(QuotaState {
+                gemini_5h: stale_tp.clone(),
+                gemini_weekly: stale_tp.clone(),
+                third_party_5h: stale_tp.clone(),
+                third_party_weekly: stale_tp,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(acc.clone());
+        crate::storage::save_pool(&pool).unwrap();
+
+        let res = query_quota(&mut acc).await.expect("query_quota should succeed");
+        assert!(res.third_party_5h.is_none(), "stale third_party_5h must be cleared");
+        assert!(
+            res.third_party_weekly.is_none(),
+            "stale third_party_weekly must be cleared"
+        );
+        assert_eq!(res.gemini_5h.as_ref().unwrap().fraction, Some(0.9));
+
+        let stored = crate::storage::load_pool().unwrap().accounts[0]
+            .last_quota
+            .clone()
+            .unwrap();
+        assert!(stored.third_party_5h.is_none());
+        assert!(stored.third_party_weekly.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_query_quota_exact_3p_bucket_wins_over_variant() {
+        let _env = setup_quota_test_dir();
+        let srv = TestServer::start(|_req| {
+            let body = br#"{"groups":[
+                {"buckets":[
+                    {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.95,"resetTime":"2030-01-01T05:00:00Z"},
+                    {"bucketId":"3p-5h","window":"5h","remainingFraction":0.42,"resetTime":"2030-01-01T05:00:00Z"},
+                    {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.66,"resetTime":"2030-01-07T00:00:00Z"}
+                ]},
+                {"buckets":[
+                    {"bucketId":"3p-partner-5h","window":"5h","remainingFraction":0.99,"resetTime":"2030-01-01T05:00:00Z"},
+                    {"bucketId":"3p-partner-weekly","window":"weekly","remainingFraction":0.99,"resetTime":"2030-01-07T00:00:00Z"}
+                ]}
+            ]}"#
+            .to_vec();
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                body,
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let mut acc = Account {
+            id: "acc_exact_3p".to_string(),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(acc.clone());
+        crate::storage::save_pool(&pool).unwrap();
+
+        let res = query_quota(&mut acc).await.expect("query_quota should succeed");
+        assert_eq!(res.third_party_5h.unwrap().fraction, Some(0.42));
+        assert_eq!(res.third_party_weekly.unwrap().fraction, Some(0.66));
+    }
+
+    #[tokio::test]
+    async fn test_query_quota_fallback_refreshes_and_clears_3p() {
+        let _env = setup_quota_test_dir();
+        let with_claude = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let with_claude_srv = with_claude.clone();
+        let srv = TestServer::start(move |req| {
+            if req.path.ends_with("retrieveUserQuotaSummary") {
+                return (
+                    200,
+                    vec![("content-type".to_string(), "application/json".to_string())],
+                    br#"{"groups":[]}"#.to_vec(),
+                );
+            }
+            let body = if with_claude_srv.load(Ordering::SeqCst) {
+                br#"{"models":{
+                    "gemini-3-flash":{"quotaInfo":{"remainingFraction":0.85,"resetTime":"2030-01-01T05:00:00Z"}},
+                    "claude-sonnet-4-6":{"quotaInfo":{"remainingFraction":0.55,"resetTime":"2030-01-01T05:00:00Z"}}
+                }}"#
+                .to_vec()
+            } else {
+                br#"{"models":{
+                    "gemini-3-flash":{"quotaInfo":{"remainingFraction":0.80,"resetTime":"2030-01-01T05:00:00Z"}}
+                }}"#
+                .to_vec()
+            };
+            (
+                200,
+                vec![("content-type".to_string(), "application/json".to_string())],
+                body,
+            )
+        });
+
+        let url = srv.url();
+        let _bg = set_backend_url_base_provider_for_test(Some(Box::new(move || url.clone())));
+        let _tg = set_token_refresher_for_test(Some(Box::new(|_| Ok("mock-token".to_string()))));
+
+        let mut acc = Account {
+            id: "acc_fb_3p".to_string(),
+            ..Default::default()
+        };
+        let mut pool = crate::storage::Pool::new_empty();
+        pool.accounts.push(acc.clone());
+        crate::storage::save_pool(&pool).unwrap();
+
+        let res1 = query_quota(&mut acc).await.expect("first fallback failed");
+        assert_eq!(res1.gemini_5h.as_ref().unwrap().fraction, Some(0.85));
+        assert_eq!(res1.third_party_5h.as_ref().unwrap().fraction, Some(0.55));
+
+        with_claude.store(false, Ordering::SeqCst);
+        let res2 = query_quota(&mut acc).await.expect("second fallback failed");
+        assert_eq!(res2.gemini_5h.as_ref().unwrap().fraction, Some(0.80));
+        assert!(
+            res2.third_party_5h.is_none(),
+            "stale 3P must clear when fallback omits 3P models"
+        );
     }
 }
