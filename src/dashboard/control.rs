@@ -22,6 +22,7 @@ static REFRESH_ALL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 pub async fn handle(rest: &str, req: Request<hyper::body::Incoming>) -> Response<ProxyBody> {
     match rest {
         "refresh-all" => refresh_all().await,
+        "clear-errors" => clear_all_errors().await,
         "reorder" => reorder(req).await,
         _ => match rest.split_once('/') {
             Some((id, "enable")) => set_disabled(id, false).await,
@@ -29,6 +30,7 @@ pub async fn handle(rest: &str, req: Request<hyper::body::Incoming>) -> Response
             Some((id, "rename")) => rename(id, req).await,
             Some((id, "refresh")) => refresh(id).await,
             Some((id, "switch")) => switch(id).await,
+            Some((id, "clear-errors")) => clear_errors(id).await,
             _ => api_error(StatusCode::NOT_FOUND, "NOT_FOUND", "unknown dashboard API path"),
         },
     }
@@ -151,6 +153,36 @@ async fn rename(id: &str, req: Request<hyper::body::Incoming>) -> Response<Proxy
         Ok(true) => ok(serde_json::json!({})),
         Ok(false) => account_not_found(),
         Err(resp) => resp,
+    }
+}
+
+async fn clear_errors(id: &str) -> Response<ProxyBody> {
+    match update_account(id, "clear account error count", |acc| acc.error_count = 0).await {
+        Ok(true) => ok(serde_json::json!({})),
+        Ok(false) => account_not_found(),
+        Err(resp) => resp,
+    }
+}
+
+async fn clear_all_errors() -> Response<ProxyBody> {
+    let res = tokio::task::spawn_blocking(|| {
+        let mut cleared = 0u32;
+        crate::storage::pool_transaction(|pool| {
+            for acc in &mut pool.accounts {
+                if acc.error_count > 0 {
+                    acc.error_count = 0;
+                    cleared += 1;
+                }
+            }
+            Ok(())
+        })
+        .map(|()| cleared)
+    })
+    .await;
+    match res {
+        Ok(Ok(cleared)) => ok(serde_json::json!({ "cleared": cleared })),
+        Ok(Err(e)) => storage_failure("clear account error counts", e),
+        Err(_) => internal_error(),
     }
 }
 

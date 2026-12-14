@@ -1325,6 +1325,29 @@ async fn test_account_mutations() {
     }
     assert_eq!(ids(), vec!["acc_2", "acc_1"]);
 
+    // Clear error counts (single account and all accounts).
+    agy_pool::storage::pool_transaction(|pool| {
+        for acc in &mut pool.accounts {
+            acc.error_count = 5;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (status, _) = post_control(addr, "/api/v1/accounts/acc_1/clear-errors", "{}").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored_account("acc_1").error_count, 0);
+    assert_eq!(stored_account("acc_2").error_count, 5);
+    let (status, body) = post_control(addr, "/api/v1/accounts/acc_9/clear-errors", "{}").await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (StatusCode::NOT_FOUND, "ACCOUNT_NOT_FOUND")
+    );
+    let (status, body) = post_control(addr, "/api/v1/accounts/clear-errors", "{}").await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["cleared"], 1);
+    assert_eq!(stored_account("acc_2").error_count, 0);
+
     // Without a configured token, controls stay off.
     set_dashboard_config(None, false);
     let (status, body) = post_control(addr, "/api/v1/accounts/acc_1/disable", "{}").await;
