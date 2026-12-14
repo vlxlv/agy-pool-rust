@@ -222,7 +222,7 @@
           </div>
           <div class="seg" id="account-sort-seg" role="group" aria-label="Sort accounts">
             <button type="button" class="active" data-sort="default" data-i18n="sort_default">Default order</button>
-            <button type="button" data-sort="bottleneck" data-i18n="sort_bottleneck" title="Sort active accounts by quota pace and time-to-reset urgency">Bottleneck first</button>
+            <button type="button" data-sort="bottleneck" data-i18n="sort_bottleneck" title="Sort active accounts by weekly quota bottleneck and time-to-reset urgency">Bottleneck first</button>
           </div>
           <div class="account-count-wrap">
             <span class="count" id="accounts-count-badge">0 accounts</span>
@@ -429,8 +429,8 @@
       renderAccountsTable();
     });
 
-    function minQuotaPct(acc) {
-      const vals = [acc.five_hour, acc.weekly, acc.third_party_5h, acc.third_party_weekly]
+    function minWeeklyPct(acc) {
+      const vals = [acc.weekly, acc.third_party_weekly]
         .filter((w) => w && Number.isFinite(Number(w.remaining_percent)))
         .map((w) => clampPct(w.remaining_percent));
       return vals.length ? Math.min(...vals) : 101;
@@ -445,27 +445,23 @@
       const tpScore = Number.isFinite(Number(acc.bottleneck_3p_score)) ? Number(acc.bottleneck_3p_score) : null;
       if (quotaPoolKind === '3p') {
         if (tpScore !== null) return tpScore;
-        return gScore !== null ? 10 + gScore : 100 + minQuotaPct(acc);
+        return gScore !== null ? 10 + gScore : 100 + minWeeklyPct(acc);
       }
       if (gScore !== null) return gScore;
-      return tpScore !== null ? 10 + tpScore : 100 + minQuotaPct(acc);
+      return tpScore !== null ? 10 + tpScore : 100 + minWeeklyPct(acc);
     }
     function bottleneckWindowsFor(acc) {
       if ('bottleneck_window' in acc || 'bottleneck_3p_window' in acc) {
-        return { gemini: acc.bottleneck_window || null, tp: acc.bottleneck_3p_window || null };
+        return {
+          gemini: acc.bottleneck_window === 'wk' ? 'wk' : null,
+          tp: acc.bottleneck_3p_window === 'tpwk' ? 'tpwk' : null,
+        };
       }
-      const pickLegacy = (w5, ww, tag5, tagw) => {
-        const f5 = w5 ? clampPct(w5.remaining_percent) : null;
-        const fw = ww ? clampPct(ww.remaining_percent) : null;
-        if (f5 === null && fw === null) return null;
-        if (f5 !== null && fw === null) return f5 < 60 ? tag5 : null;
-        if (fw !== null && f5 === null) return fw < 60 ? tagw : null;
-        if (Math.min(f5, fw) >= 60) return null;
-        return f5 <= fw ? tag5 : tagw;
-      };
+      const fw = acc.weekly ? clampPct(acc.weekly.remaining_percent) : null;
+      const ftw = acc.third_party_weekly ? clampPct(acc.third_party_weekly.remaining_percent) : null;
       return {
-        gemini: pickLegacy(acc.five_hour, acc.weekly, '5h', 'wk'),
-        tp: pickLegacy(acc.third_party_5h, acc.third_party_weekly, 'tp5h', 'tpwk'),
+        gemini: fw !== null && fw < 60 ? 'wk' : null,
+        tp: ftw !== null && ftw < 60 ? 'tpwk' : null,
       };
     }
     function renderTtlPillHtml(acc, safeId) {
@@ -551,7 +547,7 @@
 
     function quotaCell(win, tpWin, kind, tpKind, safeId, isGeminiBn, is3pBn) {
       if (!win && !tpWin) return '<span class="faint">No data yet</span>';
-      const bnBadge = `<span class="tag bottleneck" title="Pace or headroom bottleneck (factoring time to reset)">${escapeHtml(t('bottleneck_tag'))}</span>`;
+      const bnBadge = `<span class="tag bottleneck" title="Weekly quota bottleneck (factoring pace and time to reset)">${escapeHtml(t('bottleneck_tag'))}</span>`;
       const bnTag = isGeminiBn ? bnBadge : '';
       let primary = '<span class="faint">No Gemini data</span>';
       if (win) {
@@ -658,7 +654,7 @@
             <span class="acc-email">${escapeHtml(email)}</span>
             ${modelsHtml}</div></div></td>
           <td><span class="badge ${stateBadgeClass(acc.scheduler_state)}">${escapeHtml(acc.scheduler_state)}${coolText}</span>${stateMeta}</td>
-          <td>${quotaCell(acc.five_hour, acc.third_party_5h, '5h', 'tp5h', safeId, bn.gemini === '5h', bn.tp === 'tp5h')}</td>
+          <td>${quotaCell(acc.five_hour, acc.third_party_5h, '5h', 'tp5h', safeId, false, false)}</td>
           <td>${quotaCell(acc.weekly, acc.third_party_weekly, 'wk', 'tpwk', safeId, bn.gemini === 'wk', bn.tp === 'tpwk')}</td>
           <td class="num hide-narrow">${acc.hits.toLocaleString()}</td>
           <td class="num hide-narrow ${acc.in_flight > 0 ? '' : 'faint'}">${acc.in_flight}</td>

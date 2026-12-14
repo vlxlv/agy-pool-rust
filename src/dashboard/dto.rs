@@ -239,30 +239,16 @@ fn evaluate_window_pressure(win: &QuotaWindowDto, r_override: Option<f64>, windo
     (is_bottleneck, (score * 10_000.0).round() / 10_000.0)
 }
 
-fn evaluate_pool_bottleneck(
-    w5: Option<&QuotaWindowDto>,
-    r5_override: Option<f64>,
-    tag5: &'static str,
+fn evaluate_weekly_bottleneck(
     ww: Option<&QuotaWindowDto>,
     r7_override: Option<f64>,
     tagw: &'static str,
 ) -> (Option<String>, Option<f64>) {
-    let mut best_bn: Option<(&'static str, f64)> = None;
-    let mut best_any: Option<f64> = None;
-
-    for (win_opt, r_ov, tag, span) in [
-        (w5, r5_override, tag5, crate::config::WINDOW_5H_SECS),
-        (ww, r7_override, tagw, crate::config::WINDOW_7D_SECS),
-    ] {
-        let Some(win) = win_opt else { continue };
-        let (is_bn, score) = evaluate_window_pressure(win, r_ov, span);
-        best_any = Some(best_any.map_or(score, |cur| cur.min(score)));
-        if is_bn && best_bn.is_none_or(|(_, cur)| score < cur) {
-            best_bn = Some((tag, score));
-        }
-    }
-
-    (best_bn.map(|(t, _)| t.to_string()), best_any)
+    let Some(win) = ww else {
+        return (None, None);
+    };
+    let (is_bn, score) = evaluate_window_pressure(win, r7_override, crate::config::WINDOW_7D_SECS);
+    (is_bn.then(|| tagw.to_string()), Some(score))
 }
 
 pub fn build_accounts_response(
@@ -290,22 +276,9 @@ pub fn build_accounts_response(
             acc.last_quota.as_ref().and_then(|q| q.third_party_weekly.as_ref()),
             now_ts,
         );
-        let (bottleneck_window, bottleneck_score) = evaluate_pool_bottleneck(
-            five_hour.as_ref(),
-            Some(cap.r5),
-            "5h",
-            weekly.as_ref(),
-            Some(cap.r7),
-            "wk",
-        );
-        let (bottleneck_3p_window, bottleneck_3p_score) = evaluate_pool_bottleneck(
-            third_party_5h.as_ref(),
-            None,
-            "tp5h",
-            third_party_weekly.as_ref(),
-            None,
-            "tpwk",
-        );
+        let (bottleneck_window, bottleneck_score) = evaluate_weekly_bottleneck(weekly.as_ref(), Some(cap.r7), "wk");
+        let (bottleneck_3p_window, bottleneck_3p_score) =
+            evaluate_weekly_bottleneck(third_party_weekly.as_ref(), None, "tpwk");
         let cooldown_secs = acc
             .rate_limited_until
             .filter(|&r| r > now_ts)
@@ -1333,31 +1306,13 @@ mod tests {
             },
         );
 
-        // 2. 5h at 40% with 4.5h left (pace5 < 0) vs weekly at 35% with 1 day left (pace7 > 0): 5h is the real bottleneck.
-        let five_h_pace_pinch = make_acc(
-            "acc_5h_pinch",
-            crate::storage::QuotaState {
-                gemini_5h: Some(crate::storage::QuotaWindow {
-                    fraction: Some(0.40),
-                    reset_time: Some(iso(16_200)),
-                    ..Default::default()
-                }),
-                gemini_weekly: Some(crate::storage::QuotaWindow {
-                    fraction: Some(0.35),
-                    reset_time: Some(iso(86_400)),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        );
-
-        // 3. Critically low 10% even near reset, plus 3P weekly over-pace bottleneck (55% with 6d left).
-        let critical_and_3p = make_acc(
-            "acc_crit_3p",
+        // 2. Even when 5h is low (10%), a healthy weekly (85%) never flags 5h as a bottleneck.
+        let low_5h_healthy_week = make_acc(
+            "acc_5h_low",
             crate::storage::QuotaState {
                 gemini_5h: Some(crate::storage::QuotaWindow {
                     fraction: Some(0.10),
-                    reset_time: Some(iso(900)),
+                    reset_time: Some(iso(16_200)),
                     ..Default::default()
                 }),
                 gemini_weekly: Some(crate::storage::QuotaWindow {
@@ -1365,9 +1320,27 @@ mod tests {
                     reset_time: Some(iso(400_000)),
                     ..Default::default()
                 }),
-                third_party_5h: Some(crate::storage::QuotaWindow {
+                ..Default::default()
+            },
+        );
+
+        // 3. Weekly pace bottleneck (45% with 6d left) plus 3P weekly bottleneck (55% with 6d left).
+        let weekly_pinched_and_3p = make_acc(
+            "acc_wk_3p",
+            crate::storage::QuotaState {
+                gemini_5h: Some(crate::storage::QuotaWindow {
                     fraction: Some(0.90),
                     reset_time: Some(iso(15_000)),
+                    ..Default::default()
+                }),
+                gemini_weekly: Some(crate::storage::QuotaWindow {
+                    fraction: Some(0.45),
+                    reset_time: Some(iso(6 * 86_400)),
+                    ..Default::default()
+                }),
+                third_party_5h: Some(crate::storage::QuotaWindow {
+                    fraction: Some(0.10),
+                    reset_time: Some(iso(900)),
                     ..Default::default()
                 }),
                 third_party_weekly: Some(crate::storage::QuotaWindow {
@@ -1380,7 +1353,7 @@ mod tests {
         );
 
         let pool = Pool {
-            accounts: vec![healthy_late_week, five_h_pace_pinch, critical_and_3p],
+            accounts: vec![healthy_late_week, low_5h_healthy_week, weekly_pinched_and_3p],
             ..Default::default()
         };
         let resp = build_accounts_response(&pool, false, false, now);
@@ -1390,13 +1363,14 @@ mod tests {
         assert_eq!(a1.bottleneck_window, None);
         assert_eq!(a1.bottleneck_3p_window, None);
 
-        let a2 = by_id("acc_5h_pinch");
-        assert_eq!(a2.bottleneck_window.as_deref(), Some("5h"));
+        let a2 = by_id("acc_5h_low");
+        assert_eq!(a2.bottleneck_window, None);
+        assert_eq!(a2.bottleneck_3p_window, None);
 
-        let a3 = by_id("acc_crit_3p");
-        assert_eq!(a3.bottleneck_window.as_deref(), Some("5h"));
+        let a3 = by_id("acc_wk_3p");
+        assert_eq!(a3.bottleneck_window.as_deref(), Some("wk"));
         assert_eq!(a3.bottleneck_3p_window.as_deref(), Some("tpwk"));
-        assert!(a3.bottleneck_score.unwrap() < a2.bottleneck_score.unwrap());
-        assert!(a2.bottleneck_score.unwrap() < a1.bottleneck_score.unwrap());
+        assert!(a3.bottleneck_score.unwrap() < a1.bottleneck_score.unwrap());
+        assert!(a1.bottleneck_score.unwrap() < a2.bottleneck_score.unwrap());
     }
 }
