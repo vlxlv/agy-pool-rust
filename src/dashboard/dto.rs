@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn test_accounts_dto_null_quotas_and_show_email_toggle() {
-        let _lock = crate::config::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = crate::cli::test_support::cli_test_env();
         let now = 1700000000.0;
         let mut pool = Pool::default();
 
@@ -893,7 +893,7 @@ mod tests {
 
     #[test]
     fn test_accounts_dto_dual_pool_cooldown_and_validation() {
-        let _lock = crate::config::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = crate::cli::test_support::cli_test_env();
         let now = 1700000000.0;
         let mut pool = Pool::default();
         pool.accounts.push(Account {
@@ -1173,6 +1173,7 @@ mod tests {
 
     #[test]
     fn accounts_response_marks_cli_base() {
+        let _env = crate::cli::test_support::cli_test_env();
         let pool = crate::storage::Pool {
             accounts: vec![
                 crate::storage::Account {
@@ -1276,6 +1277,7 @@ mod tests {
 
     #[test]
     fn test_account_bottleneck_evaluates_pace_reset_and_3p() {
+        let _env = crate::cli::test_support::cli_test_env();
         let now = 1_750_000_000.0_f64;
         let iso = |secs_ahead: i64| {
             let ts = jiff::Timestamp::from_second(now as i64 + secs_ahead).unwrap();
