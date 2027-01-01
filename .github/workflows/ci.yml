@@ -78,9 +78,9 @@ jobs:
     if: github.event.repository.fork == false
     steps:
       - uses: actions/checkout@v7
-      - uses: rustsec/audit-check@v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      # rustsec/audit-check is end-of-life (Node 20); run cargo-audit directly.
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
 
   build:
     name: Build & Package (${{ matrix.deb }})
